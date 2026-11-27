@@ -85,21 +85,25 @@ public class LiveTranslateController implements AutoCloseable {
         startWith(loopbackSource);
     }
     public synchronized void startWith(AudioSource custom) throws Exception {
-        if (running.get()) return;
-        try { stt.warmup().exceptionally(e -> { log.warn("warmup: {}", e.getMessage()); return null; }); } catch (Exception e) { log.warn("warmup: {}", e.getMessage()); }
+        if (running.get()) { log.debug("startWith called but already running"); return; }
+        log.info("Starting live translate: sourceMode={} custom={}", sourceMode, custom != null ? custom.name() : "null");
+        try { stt.warmup().exceptionally(e -> { log.warn("warmup: {}", e.getMessage(), e); return null; }); } catch (Exception e) { log.warn("warmup: {}", e.getMessage(), e); }
         int sr = 16000;
         lastEmitted = "";
         if (custom != null) {
             this.source = custom;
             if (sourceMode == null || sourceMode == SourceMode.MIC) sourceMode = SourceMode.CUSTOM;
             this.customSourceLabel = custom.name() != null ? custom.name() : "custom";
+            log.debug("Using custom audio source: {}", customSourceLabel);
         } else {
             this.sourceMode = SourceMode.MIC;
             this.source = new MicAudioSource(sr, v(settings.chunk_duration,0.25f), AutoAudioSelector.resolveMicHint(settings));
             this.customSourceLabel = "mic";
+            log.debug("Using mic audio source");
         }
 
         boolean useStreaming = stt instanceof StreamingSpeechToTextEngine sse && sse.streamingAvailable();
+        log.info("STT streaming available: {} (stt instance: {})", useStreaming, stt.getClass().getSimpleName());
         if (useStreaming) {
             String langHint = norm(settings.source_language);
             streamingSession = ((StreamingSpeechToTextEngine) stt).startSession(langHint, new StreamingTranscriptionListener() {
@@ -111,13 +115,13 @@ public class LiveTranslateController implements AutoCloseable {
                     String effective = (detectedLang != null && !detectedLang.isBlank()) ? detectedLang : langHint;
                     onStreamingFinal(text, effective);
                 }
-                @Override public void onError(Throwable t) { log.warn("live streaming STT error: {}", t.getMessage()); status("error: " + t.getMessage()); }
-                @Override public void onClosed() { /* no-op */ }
+                @Override public void onError(Throwable t) { log.error("live streaming STT error: {}", t.getMessage(), t); status("error: " + t.getMessage()); }
+                @Override public void onClosed() { log.debug("streaming session closed"); }
             });
             source.setConsumer(chunk -> {
                 StreamingSttSession s = streamingSession;
                 if (s instanceof WindowedStreamingSession wss) {
-                    try { wss.accept(chunk); } catch (Exception ignored) {}
+                    try { wss.accept(chunk); } catch (Exception e) { log.debug("WindowedStreamingSession accept error: {}", e.getMessage(), e); }
                 }
             });
             status("listening (" + label() + ", streaming)");
@@ -129,17 +133,20 @@ public class LiveTranslateController implements AutoCloseable {
         }
         source.start();
         running.set(true);
+        log.info("Live translate started: sourceMode={} label={} streaming={}", sourceMode, label(), useStreaming);
     }
 
     public synchronized void stop() {
-        if (!running.getAndSet(false)) return;
-        try { if (source!=null) source.stop(); } catch (Exception ignored) {}
+        if (!running.getAndSet(false)) { log.debug("stop called but not running"); return; }
+        log.info("Stopping live translate...");
+        try { if (source!=null) { log.debug("Stopping audio source"); source.stop(); } } catch (Exception e) { log.debug("source stop error: {}", e.getMessage(), e); }
         StreamingSttSession ss = streamingSession;
         streamingSession = null;
-        try { if (ss!=null) ss.stop(); } catch (Exception ignored) {}
-        try { if (ss!=null) ss.close(); } catch (Exception ignored) {}
-        try { if (segmenter!=null) segmenter.flush(); } catch (Exception ignored) {}
+        try { if (ss!=null) { log.debug("Stopping streaming session"); ss.stop(); } } catch (Exception e) { log.debug("streaming stop error: {}", e.getMessage(), e); }
+        try { if (ss!=null) { log.debug("Closing streaming session"); ss.close(); } } catch (Exception e) { log.debug("streaming close error: {}", e.getMessage(), e); }
+        try { if (segmenter!=null) { log.debug("Flushing segmenter"); segmenter.flush(); } } catch (Exception e) { log.debug("segmenter flush error: {}", e.getMessage(), e); }
         source=null; segmenter=null; status("stopped");
+        log.info("Live translate stopped");
     }
     public boolean isRunning(){ return running.get(); }
     public String currentSourceLabel(){ return label(); }
@@ -164,22 +171,24 @@ public class LiveTranslateController implements AutoCloseable {
         exec.submit(() -> handleTranscript(t, langHint, label(), false));
     }
 
-    void processForTest(float[] samples, String sourceLabel){ process(samples, sourceLabel==null?"test":sourceLabel, true); }
+    void processForTest(float[] samples, String sourceLabel){ log.debug("processForTest: samples={} label={}", samples != null ? samples.length : 0, sourceLabel); process(samples, sourceLabel==null?"test":sourceLabel, true); }
 
     private void process(float[] samples, String srcLabel, boolean direct){
-        if (!direct && !running.get()) return;
+        if (!direct && !running.get()) { log.debug("process skipped: not running direct={}", direct); return; }
         Path tmp=null;
         try {
+            log.debug("process: samples={} srcLabel={} direct={}", samples != null ? samples.length : 0, srcLabel, direct);
             Path dir = paths.dataDir().resolve("tmp"); Files.createDirectories(dir);
             tmp = Files.createTempFile(dir, "live-", ".wav");
             WavWriter.writeFloatMono16k(tmp, samples);
             String langHint = norm(settings.source_language);
             TranscriptionResult tr = stt.transcribe(tmp, langHint).join();
             String text = tr.text()==null?"":tr.text().trim();
-            if (text.isEmpty()) return;
+            log.debug("STT result: text='{}' lang={} conf={} dur={}", text, tr.language(), tr.confidence(), tr.durationSec());
+            if (text.isEmpty()) { log.debug("Empty STT result, skipping"); return; }
             String src = tr.language()!=null?tr.language(): (langHint!=null?langHint:"auto");
             handleTranscript(text, src, srcLabel, direct);
-        } catch (Exception e) { log.warn("live segment failed: {}", e.getMessage(), e); status("error: "+e.getMessage()); }
+        } catch (Exception e) { log.error("live segment failed: {}", e.getMessage(), e); status("error: "+e.getMessage()); }
         finally {
             if (tmp!=null) try { Files.deleteIfExists(tmp); } catch (Exception ignored) {}
         }
@@ -187,54 +196,63 @@ public class LiveTranslateController implements AutoCloseable {
 
     /** Apply translate/dedupe/persist/TTS/HUD to an already-transcribed caption text (overlay-only). */
     private void handleTranscript(String text, String detectedOrHintLang, String srcLabel, boolean direct) {
-        if (!direct && !running.get()) return;
+        if (!direct && !running.get()) { log.debug("handleTranscript skipped: not running direct={}", direct); return; }
+        log.debug("handleTranscript: text='{}' lang={} srcLabel={} direct={}", text, detectedOrHintLang, srcLabel, direct);
         try {
             String src = detectedOrHintLang != null ? detectedOrHintLang : "auto";
             String prepared = synonyms.apply(text, src);
+            log.debug("After synonyms: '{}'", prepared);
             String tgt = settings.target_language!=null?settings.target_language:"en";
             String translated = prepared;
             if (!tgt.equalsIgnoreCase(src)) {
                 try {
                     String trOut = translator.translate(prepared, src, tgt).join();
+                    log.debug("Translation result: '{}'", trOut);
                     if (trOut == null || trOut.isBlank() || TranslationPostProcessor.isRepetitive(trOut, prepared)) {
                         translated = prepared;
+                        log.debug("Translation rejected (repetitive/blank), using original");
                     } else {
                         translated = trOut;
+                        log.debug("Translation accepted");
                     }
-                } catch (Exception e) { log.warn("translate: {}", e.getMessage()); translated = prepared; }
+                } catch (Exception e) { log.warn("translate: {}", e.getMessage(), e); translated = prepared; }
             }
-            if (!direct && !running.get()) return;
+            if (!direct && !running.get()) { log.debug("handleTranscript skipped after translate: not running"); return; }
             String deduped = dedupeAgainstLast(translated);
-            if (deduped.isBlank()) return;
+            log.debug("After dedupe: '{}' (lastEmitted was: '{}')", deduped, lastEmitted);
+            if (deduped.isBlank()) { log.debug("Deduped result blank, skipping"); return; }
             lastEmitted = deduped;
-            if (history!=null) try { history.save(TranslationRecord.ofNew(prepared, src, deduped, tgt, "live", null, srcLabel)); } catch (Exception ignored) {}
+            if (history!=null) try { history.save(TranslationRecord.ofNew(prepared, src, deduped, tgt, "live", null, srcLabel)); } catch (Exception e) { log.debug("history save error: {}", e.getMessage(), e); }
             TranscriptListener l = transcriptListener;
-            if (l!=null) try { l.onTranscript(prepared, deduped, src+"→"+tgt, srcLabel); } catch (Exception ignored) {}
+            if (l!=null) try { l.onTranscript(prepared, deduped, src+"→"+tgt, srcLabel); } catch (Exception e) { log.debug("transcriptListener error: {}", e.getMessage(), e); }
             maybeSpeak(deduped, tgt);
             status("["+src+"→"+tgt+" "+srcLabel+"] "+preview(deduped));
-        } catch (Exception e) { log.warn("live transcript failed: {}", e.getMessage(), e); status("error: "+e.getMessage()); }
+        } catch (Exception e) { log.error("live transcript failed: {}", e.getMessage(), e); status("error: "+e.getMessage()); }
     }
 
     private synchronized String dedupeAgainstLast(String current) {
-        if (current == null) return "";
+        if (current == null) { log.debug("dedupeAgainstLast: current is null"); return ""; }
         String cur = current.trim();
-        if (cur.isEmpty()) return "";
+        if (cur.isEmpty()) { log.debug("dedupeAgainstLast: current empty after trim"); return ""; }
         String prev = lastEmitted == null ? "" : lastEmitted.trim();
-        if (prev.isEmpty()) return cur;
-        if (cur.equalsIgnoreCase(prev)) return "";
+        if (prev.isEmpty()) { log.debug("dedupeAgainstLast: no previous, returning current"); return cur; }
+        if (cur.equalsIgnoreCase(prev)) { log.debug("dedupeAgainstLast: exact match with lastEmitted, returning empty"); return ""; }
         String curLow = cur.toLowerCase();
         String prevLow = prev.toLowerCase();
         if (curLow.startsWith(prevLow) && cur.length() > prev.length()) {
-            return cur.substring(prev.length()).trim();
+            String rest = cur.substring(prev.length()).trim();
+            log.debug("dedupeAgainstLast: current starts with previous, returning suffix='{}'", rest);
+            return rest;
         }
         int max = Math.min(prev.length(), cur.length());
         for (int k = Math.min(max, 80); k >= 8; k--) {
             String suffix = prevLow.substring(prevLow.length() - k);
             if (curLow.startsWith(suffix)) {
                 String rest = cur.substring(k).trim();
-                if (!rest.isEmpty()) return rest;
+                if (!rest.isEmpty()) { log.debug("dedupeAgainstLast: overlap match k={}, returning='{}'", k, rest); return rest; }
             }
         }
+        log.debug("dedupeAgainstLast: no overlap, returning full current");
         return cur;
     }
 

@@ -18,13 +18,16 @@ public class WindowsTextInjector implements TextInjector {
     @Override public String name() { return "windows-clipboard-paste"; }
 
     @Override public boolean inject(String text) {
-        if (text == null || text.isEmpty()) return false;
+        if (text == null || text.isEmpty()) { log.debug("inject called with empty/null text"); return false; }
+        log.debug("inject: length={} preview='{}...'", text.length(), text.substring(0, Math.min(50, text.length())));
         try {
             if (!WindowsFocusManager.restoreForeground()) {
-                log.debug("Injection skipped: external target not secured");
+                log.warn("Injection skipped: external target not secured threadId={}", Thread.currentThread().getId());
                 return false;
             }
-            return pasteViaClipboard(text);
+            boolean result = pasteViaClipboard(text);
+            log.debug("inject completed: result={}", result);
+            return result;
         } catch (Exception e) {
             log.error("Clipboard paste inject failed: {}", e.getMessage(), e);
             return false;

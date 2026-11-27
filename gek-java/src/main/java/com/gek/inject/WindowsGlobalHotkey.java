@@ -46,19 +46,22 @@ public class WindowsGlobalHotkey implements GlobalHotkey {
         threadId.set(Kernel32.INSTANCE.GetCurrentThreadId());
         User32 u = User32.INSTANCE;
         boolean ok = u.RegisterHotKey(null, id, modifiers, vk);
-        log.info("RegisterHotKey id={} mod={} vk={} ok={}", id, modifiers, vk, ok);
+        log.info("RegisterHotKey id={} mod={} vk={} ok={} threadId={}", id, modifiers, vk, ok, threadId.get());
         if (!ok) { running.set(false); threadId.set(0); return; }
         WinUser.MSG msg = new WinUser.MSG();
         try {
             while (running.get()) {
                 int r = u.GetMessage(msg, null, 0, 0);
-                if (r == 0 || r == -1) break;
+                if (r == 0 || r == -1) { log.debug("GetMessage returned {}, exiting loop", r); break; }
                 if (msg.message == WinUser.WM_HOTKEY && msg.wParam.intValue() == id) {
-                    try { onHotkey.run(); } catch (Exception e) { log.warn("hotkey callback error: {}", e.getMessage()); }
+                    log.debug("WM_HOTKEY received id={} threadId={}", id, Thread.currentThread().getId());
+                    try { onHotkey.run(); } catch (Exception e) { log.error("hotkey callback error: {}", e.getMessage(), e); }
                 }
                 u.TranslateMessage(msg);
                 u.DispatchMessage(msg);
             }
+        } catch (Exception e) {
+            log.error("Hotkey message loop exception: {}", e.getMessage(), e);
         } finally {
             u.UnregisterHotKey(null, id);
             threadId.set(0);

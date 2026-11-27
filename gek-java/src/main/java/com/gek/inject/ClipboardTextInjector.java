@@ -20,17 +20,22 @@ public class ClipboardTextInjector implements TextInjector {
     @Override public String name() { return method; }
 
     @Override public boolean inject(String text) {
-        if (text == null || text.isEmpty()) return false;
+        if (text == null || text.isEmpty()) { log.debug("inject called with empty/null text method={}", method); return false; }
+        log.debug("inject: method={} length={} preview='{}...'", method, text.length(), text.substring(0, Math.min(50, text.length())));
         try {
-            if ("windows-robot-clipboard".equals(method)) return pasteWindowsRobot(text);
-            if ("wl-copy+ydotool".equals(method)) return pasteLinux(text, List.of("wl-copy"), List.of("ydotool","key","29:1","47:1","47:0","29:0"));
-            if ("wl-copy+clipboard-only".equals(method)) { copyLinux(text, List.of("wl-copy")); return true; }
-            if ("xclip+xdotool".equals(method)) return pasteLinux(text, List.of("xclip","-selection","clipboard"), List.of("xdotool","key","--clearmodifiers","ctrl+v"));
-            if ("xclip+clipboard-only".equals(method)) { copyLinux(text, List.of("xclip","-selection","clipboard")); return true; }
-            if ("awt-clipboard".equals(method)) { Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(text), null); return true; }
-            return false;
+            boolean result = switch (method) {
+                case "windows-robot-clipboard" -> pasteWindowsRobot(text);
+                case "wl-copy+ydotool" -> pasteLinux(text, List.of("wl-copy"), List.of("ydotool","key","29:1","47:1","47:0","29:0"));
+                case "wl-copy+clipboard-only" -> { copyLinux(text, List.of("wl-copy")); yield true; }
+                case "xclip+xdotool" -> pasteLinux(text, List.of("xclip","-selection","clipboard"), List.of("xdotool","key","--clearmodifiers","ctrl+v"));
+                case "xclip+clipboard-only" -> { copyLinux(text, List.of("xclip","-selection","clipboard")); yield true; }
+                case "awt-clipboard" -> { Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(text), null); yield true; }
+                default -> false;
+            };
+            log.debug("inject completed: method={} result={}", method, result);
+            return result;
         } catch (Exception e) {
-            log.warn("inject failed ({}): {}", method, e.getMessage());
+            log.error("inject failed ({}): {}", method, e.getMessage(), e);
             return false;
         }
     }
@@ -46,6 +51,7 @@ public class ClipboardTextInjector implements TextInjector {
     }
 
     private boolean pasteWindowsRobot(String text) throws Exception {
+        log.debug("pasteWindowsRobot: length={}", text.length());
         Clipboard cb = Toolkit.getDefaultToolkit().getSystemClipboard();
         Transferable old = null; try { old = cb.getContents(null); } catch (Exception ignored) {}
         String oldStr = null;
@@ -60,13 +66,16 @@ public class ClipboardTextInjector implements TextInjector {
     }
 
     private boolean pasteLinux(String text, List<String> copyCmd, List<String> pasteCmd) throws Exception {
+        log.debug("pasteLinux: copyCmd={} pasteCmd={}", copyCmd, pasteCmd);
         copyLinux(text, copyCmd);
         Thread.sleep(40);
         Process p = new ProcessBuilder(pasteCmd).redirectErrorStream(true).start();
         int code = p.waitFor();
+        log.debug("pasteLinux completed: exitCode={}", code);
         return code == 0;
     }
     private void copyLinux(String text, List<String> copyCmd) throws Exception {
+        log.debug("copyLinux: cmd={}", copyCmd);
         Process p = new ProcessBuilder(copyCmd).redirectErrorStream(true).start();
         p.getOutputStream().write(text.getBytes(StandardCharsets.UTF_8));
         p.getOutputStream().close();

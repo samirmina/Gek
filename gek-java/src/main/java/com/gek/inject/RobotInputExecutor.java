@@ -27,16 +27,17 @@ public class RobotInputExecutor implements InputExecutor {
     @Override public String name() { return "robot"; }
 
     @Override public boolean execute(InputAction action) {
-        if (action == null) return false;
+        if (action == null) { log.debug("execute called with null action"); return false; }
+        log.debug("Executing action: kind={} text='{}' count={}", action.kind(), action.text(), action.count());
         try {
             // Do not inject into an unintended window (e.g. GEK UI): require secured external target on Windows.
             if (PlatformSupport.isWindows() && !WindowsFocusManager.restoreForeground()) {
-                log.debug("Skipping action (external injection target not secured): {}", action);
+                log.warn("Skipping action (external injection target not secured): kind={} threadId={}", action.kind(), Thread.currentThread().getId());
                 return false;
             }
             Robot r = new Robot();
             r.setAutoDelay(8);
-            return switch (action.kind()) {
+            boolean result = switch (action.kind()) {
                 case TYPE_TEXT -> typeText(r, action.text());
                 case BACKSPACE -> repeat(r, KeyEvent.VK_BACK_SPACE, action.count(), 0);
                 case DELETE_FORWARD -> repeat(r, KeyEvent.VK_DELETE, action.count(), 0);
@@ -61,15 +62,18 @@ public class RobotInputExecutor implements InputExecutor {
                 case PASTE -> chord(r, KeyEvent.VK_V, ctrlOrCmd());
                 case KEY_CHORD -> keyChord(r, action.text());
             };
+            log.debug("Action completed: kind={} result={}", action.kind(), result);
+            return result;
         } catch (Throwable t) {
-            log.warn("Input action failed {}: {}", action, t.getMessage());
+            log.error("Input action failed kind={}: {}", action.kind(), t.getMessage(), t);
             return false;
         }
     }
 
     /** Type/insert text at caret via clipboard paste so it works with Unicode and any focused field. */
     public boolean typeText(Robot r, String text) {
-        if (text == null || text.isEmpty()) return true;
+        if (text == null || text.isEmpty()) { log.debug("typeText called with empty/null text"); return true; }
+        log.debug("typeText: length={} preview='{}...'", text.length(), text.substring(0, Math.min(50, text.length())));
         try {
             Clipboard cb = Toolkit.getDefaultToolkit().getSystemClipboard();
             Transferable old = null;
@@ -89,9 +93,10 @@ public class RobotInputExecutor implements InputExecutor {
                 if (oldStr != null) cb.setContents(new StringSelection(oldStr), null);
                 else if (oldImg != null) cb.setContents(new ImageTransferable(oldImg), null);
             } catch (Exception ignored) {}
+            log.debug("typeText completed successfully");
             return true;
         } catch (Exception e) {
-            log.warn("typeText failed: {}", e.getMessage());
+            log.error("typeText failed: {}", e.getMessage(), e);
             return false;
         }
     }

@@ -1,4 +1,4 @@
-Kilo code. Kilo code. Kilo code., Keylocode Keylocode Keylocodepackage com.gek.app;
+package com.gek.app;
 
 import com.gek.audio.AutoAudioSelector;
 import com.gek.audio.MicCapture;
@@ -34,11 +34,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
- * Chat voice-typing (decoupled from live captions/HUD), Claude-like single-update flow.
- * Captures mic while listening but does not inject evolving partials into the field; on hotkey
- * stop/finalize it sanitizes once, composes the final text (translation-oriented with safe fallback),
- * and performs a single in-field update leaving text for review/edit/send (no auto-send). No GEK
- * overlay, no HUD/live-caption coupling.
+ * Chat voice-typing (decoupled from live captions/HUD), chunked append-only streaming with a single
+ * final sanitize/reconciliation pass. While listening, stable new text is appended to the focused
+ * external field in chunks (no full-buffer delete/rewrite). On hotkey stop/finalize, the text is
+ * sanitized once, composed (translation-oriented with safe fallback), and reconciled with one final
+ * update, leaving text for review/edit/send (no auto-send). No GEK overlay, no HUD/live-caption coupling.
  */
 public class ChatVoiceTypingController implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(ChatVoiceTypingController.class);
@@ -62,10 +62,11 @@ public class ChatVoiceTypingController implements AutoCloseable {
     private volatile Consumer<String> statusListener;
     private volatile Consumer<String> partialListener;
 
-    // In-field finalization state. Guarded by fieldLock for replace consistency.
+    // In-field state. Guarded by fieldLock.
     private final Object fieldLock = new Object();
-    private String lastInjectedText = "";
-    private boolean autoUpdatePaused = false;
+    private String lastInjectedText = "";      // what is currently in the field (committed during stream)
+    private String lastSeenPartial = "";       // last raw/sanitized partial seen (for stability)
+    private boolean autoUpdatePaused = false;  // stop streaming appends after failed injection; final still attempts once
     private final AtomicLong partialSeq = new AtomicLong(0);
 
     public ChatVoiceTypingController(AppPaths paths, AppSettings settings, SpeechToTextEngine stt,
@@ -83,7 +84,7 @@ public class ChatVoiceTypingController implements AutoCloseable {
     }
 
     public void setStatusListener(Consumer<String> statusListener) { this.statusListener = statusListener; }
-    /** Receives observer updates (single-update flow: no in-field partial injection). */
+    /** Receives observer updates for chunked streaming/final text. */
     public void setPartialListener(Consumer<String> partialListener) { this.partialListener = partialListener; }
 
     private void status(String s) {
@@ -95,27 +96,32 @@ public class ChatVoiceTypingController implements AutoCloseable {
     }
 
     public synchronized void start() throws Exception {
-        if (running.get()) return;
+        if (running.get()) { log.debug("start called but already running"); return; }
         finalHandled.set(false);
         partialSeq.set(0);
         synchronized (fieldLock) {
             lastInjectedText = "";
+            lastSeenPartial = "";
             autoUpdatePaused = false;
         }
+        log.info("Starting chat voice typing...");
         status("starting voice typing...");
-        try { stt.warmup().exceptionally(e -> { log.warn("warmup issue: {}", e.getMessage()); return null; }); } catch (Exception e) { log.warn("warmup: {}", e.getMessage()); }
+        try { stt.warmup().exceptionally(e -> { log.warn("warmup issue: {}", e.getMessage(), e); return null; }); } catch (Exception e) { log.warn("warmup: {}", e.getMessage(), e); }
 
         String langHint = normalizeLang(settings.source_language);
         Path tmpDir = paths.dataDir().resolve("tmp");
         StreamingTranscriptionListener listener = new StreamingTranscriptionListener() {
             @Override public void onPartial(String text) {
+                log.debug("onPartial: '{}'", text);
                 handleStreamingPartial(text, langHint);
             }
             @Override public void onPartial(String text, String detectedLang) {
                 String effective = effectiveLang(detectedLang, langHint);
+                log.debug("onPartial with detectedLang: '{}' lang='{}'", text, effective);
                 handleStreamingPartial(text, effective);
             }
             @Override public void onFinal(String text) {
+                log.info("onFinal: '{}' (finalHandled={})", text, finalHandled.get());
                 if (finalHandled.compareAndSet(false, true)) {
                     exec.submit(() -> finalizeText(text, langHint));
                 }
@@ -123,11 +129,12 @@ public class ChatVoiceTypingController implements AutoCloseable {
             @Override public void onFinal(String text, String detectedLang) {
                 if (finalHandled.compareAndSet(false, true)) {
                     String effective = effectiveLang(detectedLang, langHint);
+                    log.info("onFinal with detectedLang: '{}' lang='{}'", text, effective);
                     exec.submit(() -> finalizeText(text, effective));
                 }
             }
             @Override public void onError(Throwable t) {
-                log.warn("streaming error: {}", t == null ? "unknown" : t.getMessage());
+                log.error("streaming error: {}", t == null ? "unknown" : t.getMessage(), t);
                 status("error: " + (t == null ? "unknown" : rootMsg(t)));
             }
         };
@@ -141,41 +148,112 @@ public class ChatVoiceTypingController implements AutoCloseable {
         mic.setConsumer(chunkData -> {
             StreamingSttSession s = sessionRef.get();
             if (running.get() && s instanceof WindowedStreamingSession wss) {
-                wss.accept(chunkData);
+                try { wss.accept(chunkData); } catch (Exception e) { log.debug("WindowedStreamingSession accept error: {}", e.getMessage(), e); }
             }
         });
         mic.start();
         running.set(true);
         partial("");
         status("listening (chat voice typing)");
+        log.info("Chat voice typing started: langHint={}", langHint);
     }
 
     public synchronized void stop() {
-        if (!running.getAndSet(false)) return;
+        if (!running.getAndSet(false)) { log.debug("stop called but not running"); return; }
+        log.info("Stopping chat voice typing (finalizing)...");
         status("stopping (finalizing)...");
-        try { if (mic != null) mic.stop(); } catch (Exception e) { log.debug("mic stop: {}", e.getMessage()); }
+        try { if (mic != null) { log.debug("Stopping mic"); mic.stop(); } } catch (Exception e) { log.debug("mic stop: {}", e.getMessage(), e); }
         mic = null;
         StreamingSttSession s = sessionRef.getAndSet(null);
         if (s != null) {
-            try { s.stop(); } catch (Exception e) { log.debug("session stop: {}", e.getMessage()); }
+            try { log.debug("Stopping session"); s.stop(); } catch (Exception e) { log.debug("session stop: {}", e.getMessage(), e); }
         } else if (finalHandled.compareAndSet(false, true)) {
             status("stopped");
         }
+        log.info("Chat voice typing stopped");
     }
 
     public boolean isRunning() { return running.get(); }
 
+    /**
+     * Chunked streaming: append only newly stable text. Never backspace/rewrite during listening,
+     * preventing the delete-and-rewrite effect. Sanitization is authoritative once at finalize/stop.
+     */
     private void handleStreamingPartial(String rawText, String langHint) {
-        // Single-update flow: do not inject/translate partials while speaking. Capture runs until
-        // hotkey stop; finalize performs one sanitized/composed update at end.
-        if (finalHandled.get()) return;
-        status("listening");
+        if (finalHandled.get()) { log.debug("handleStreamingPartial ignored: finalHandled"); return; }
+        // Light artifact cleanup for display safety; authoritative sanitize-once happens at finalize.
+        String text = TranscriptSanitizer.sanitize(rawText);
+        log.debug("handleStreamingPartial: raw='{}' sanitized='{}'", rawText, text);
+        if (text.isEmpty()) { log.debug("Sanitized text empty, ignoring"); return; }
+        long seq = partialSeq.incrementAndGet();
+        exec.submit(() -> applyStreamingPartial(text, seq));
     }
 
-    private void applyStreamingPartial(String prepared, String srcLang, long seq) {
-        // Unused for in-field updates in single-update flow (kept for test/internal compatibility).
-        if (seq != partialSeq.get() || finalHandled.get()) return;
-        partial(prepared == null ? "" : prepared);
+    private void applyStreamingPartial(String text, long seq) {
+        if (seq != partialSeq.get() || finalHandled.get()) { log.debug("applyStreamingPartial stale: seq={} current={} finalHandled={}", seq, partialSeq.get(), finalHandled.get()); return; }
+        String toAppend = null;
+        synchronized (fieldLock) {
+            if (autoUpdatePaused) { log.debug("applyStreamingPartial: autoUpdatePaused"); return; }
+            String prevSeen = lastSeenPartial;
+            lastSeenPartial = text;
+
+            // Commit only text that is stable: common prefix between previous and current partial.
+            // This avoids injecting unstable tail words that STT may revise.
+            String stable = stableCommittedText(prevSeen, text);
+            log.debug("applyStreamingPartial: prevSeen='{}' current='{}' stable='{}' lastInjected='{}'", prevSeen, text, stable, lastInjectedText);
+            if (stable.length() < lastInjectedText.length()) {
+                // STT revised earlier text; do not rewrite during stream. Wait for finalize.
+                log.debug("STT revised earlier text, skipping injection");
+                partial(lastInjectedText);
+                return;
+            }
+            if (stable.startsWith(lastInjectedText) && stable.length() > lastInjectedText.length()) {
+                toAppend = stable.substring(lastInjectedText.length());
+            }
+            if (toAppend == null || toAppend.isEmpty()) {
+                log.debug("Nothing to append");
+                partial(lastInjectedText);
+                return;
+            }
+        }
+
+        // Append outside lock? No: keep injection serialized and state consistent.
+        synchronized (fieldLock) {
+            if (seq != partialSeq.get() || finalHandled.get() || autoUpdatePaused) { log.debug("applyStreamingPartial stale after lock recheck"); return; }
+            String stable = stableCommittedText(lastSeenPartial, text);
+            // re-evaluate against current injected state
+            String currentStable = stableCommittedText(lastSeenPartial, text);
+            if (!currentStable.startsWith(lastInjectedText) || currentStable.length() <= lastInjectedText.length()) {
+                log.debug("Current stable no longer matches injected state");
+                partial(lastInjectedText);
+                return;
+            }
+            String append = currentStable.substring(lastInjectedText.length());
+            log.debug("Injecting append: '{}'", append);
+            boolean ok = input.executeAll(List.of(InputAction.typeText(append)), false);
+            if (ok) {
+                lastInjectedText = lastInjectedText + append;
+                partial(lastInjectedText);
+                status("listening (typing...)");
+                log.debug("Injection OK, lastInjectedText now: '{}'", lastInjectedText);
+            } else {
+                autoUpdatePaused = true;
+                status("target not secured (auto-update paused)");
+                log.warn("Injection failed, autoUpdatePaused=true");
+            }
+        }
+    }
+
+    /**
+     * Stable committed text = common prefix of previous and current partial, but never shorter than
+     * already injected text. Only this stable prefix may be appended during streaming.
+     */
+    static String stableCommittedText(String previousPartial, String currentPartial) {
+        String prev = previousPartial == null ? "" : previousPartial;
+        String cur = currentPartial == null ? "" : currentPartial;
+        int cp = commonPrefixLength(prev, cur);
+        // Commit common prefix; if identical, whole text is stable.
+        return cur.substring(0, cp);
     }
 
     /** Translate text for chat field when translation-oriented; falls back to transcript on failure/unusable output. */
@@ -192,22 +270,21 @@ public class ChatVoiceTypingController implements AutoCloseable {
             }
             return translated;
         } catch (Exception e) {
-            log.debug("partial/final translation fallback: {}", e.getMessage());
+            log.debug("translation fallback: {}", e.getMessage());
             return prepared;
         }
     }
 
     /**
-     * Replace the previously injected segment in the focused external field with {@code newText}.
-     * Uses delta/common-prefix editing. In single-update flow this is invoked once on finalize
-     * (from empty to final). Best-effort: if auto-updates paused, does nothing destructive.
-     * Returns true if the field was updated (or no change needed).
+     * Reconcile field with {@code newText}. Used for single final update at stop.
+     * Uses delta/common-prefix editing to minimize key events (single final pass).
+     * Returns true if field was updated (or no change needed).
      */
-    private boolean replaceInjectedText(String newText, boolean streaming) {
+    private boolean replaceInjectedText(String newText, boolean allowWhenPaused) {
         String next = newText == null ? "" : newText;
         synchronized (fieldLock) {
-            if (next.equals(lastInjectedText)) return true;
-            if (autoUpdatePaused) return false;
+            if (next.equals(lastInjectedText)) { log.debug("replaceInjectedText: no change needed"); return true; }
+            if (autoUpdatePaused && !allowWhenPaused) { log.debug("replaceInjectedText: paused and not allowed"); return false; }
             String prev = lastInjectedText;
             int prefix = commonPrefixLength(prev, next);
             int remove = prev.length() - prefix;
@@ -217,16 +294,20 @@ public class ChatVoiceTypingController implements AutoCloseable {
             if (!suffix.isEmpty()) actions.add(InputAction.typeText(suffix));
             if (actions.isEmpty()) {
                 lastInjectedText = next;
+                log.debug("replaceInjectedText: empty actions, updated");
                 return true;
             }
+            log.debug("replaceInjectedText: prev='{}' next='{}' remove={} suffix='{}'", prev, next, remove, suffix);
             boolean ok = input.executeAll(actions, false);
             if (ok) {
                 lastInjectedText = next;
+                autoUpdatePaused = false;
+                log.info("replaceInjectedText: OK, lastInjected='{}'", lastInjectedText);
                 return true;
             } else {
-                // cannot reliably know field state after failed replace; pause to avoid clobbering edits
-                autoUpdatePaused = true;
-                status(streaming ? "target not secured (auto-update paused)" : "not-injected (target not secured)");
+                if (!allowWhenPaused) autoUpdatePaused = true;
+                status("not-injected (target not secured)");
+                log.warn("replaceInjectedText: injection failed, autoUpdatePaused={}", autoUpdatePaused);
                 return false;
             }
         }
@@ -240,28 +321,34 @@ public class ChatVoiceTypingController implements AutoCloseable {
         return i;
     }
 
-    /** Finalize recognized text: commands or translated text left in external field for review (no auto-send). */
+    /** Finalize recognized text: sanitize once, compose, single final reconciliation, leave for review. */
     private void finalizeText(String rawText, String langHint) {
         try {
-            partialSeq.incrementAndGet(); // invalidate in-flight partial updates
+            log.info("finalizeText: raw='{}' langHint={}", rawText, langHint);
+            partialSeq.incrementAndGet(); // invalidate in-flight streaming appends
+            // Authoritative sanitization happens once here (end of chat typing session / stop).
             String text = TranscriptSanitizer.sanitize(rawText);
+            log.debug("After sanitization: '{}'", text);
             if (text.isEmpty()) {
-                // nothing spoken -> leave field as-is (no partials were injected)
                 status("stopped (no speech)");
-                partial("");
+                partial(lastInjectedTextSafe());
                 return;
             }
             String srcLang = nvl(langHint, "auto");
             String prepared = synonyms.apply(text, srcLang);
+            log.debug("After synonyms: '{}'", prepared);
 
             VoiceCommandInterpreter.Interpretation interp = commands.interpret(prepared);
+            log.debug("Command interpretation: isCommand={} description='{}' actions={}", interp.command(), interp.description(), interp.actions());
             if (interp.command()) {
+                // Commands execute as a single final action; replace any streamed text? keep as-is and execute command.
                 boolean ok = input.executeAll(interp.actions(), false);
                 status((ok ? "command: " : "command-failed: ") + interp.description());
+                log.info("Command executed: ok={} description='{}'", ok, interp.description());
                 if (history != null) {
-                    try { history.save(TranslationRecord.ofNew(prepared, srcLang, "[" + interp.description() + "]", srcLang, "dictation-cmd", null, "mic")); } catch (Exception e) { log.debug("history save: {}", e.getMessage()); }
+                    try { history.save(TranslationRecord.ofNew(prepared, srcLang, "[" + interp.description() + "]", srcLang, "dictation-cmd", null, "mic")); } catch (Exception e) { log.debug("history save: {}", e.getMessage(), e); }
                 }
-                partial("");
+                partial(lastInjectedTextSafe());
                 return;
             }
 
@@ -272,39 +359,49 @@ public class ChatVoiceTypingController implements AutoCloseable {
 
             if (tgtLang.equalsIgnoreCase(srcLang)) {
                 outText = prepared;
+                log.debug("Same source/target lang, using prepared");
             } else {
                 try {
                     String translated = translator.translate(prepared, srcLang, tgtLang).join();
+                    log.debug("Translation result: '{}'", translated);
                     if (translated == null || translated.isBlank() || TranslationPostProcessor.isRepetitive(translated, prepared)) {
                         translationNote = "translation unavailable/invalid (inserted transcript)";
                         outText = prepared;
                         tgtLang = srcLang;
+                        log.debug("Translation rejected (repetitive/blank)");
                     } else {
                         outText = translated;
                         translatedApplied = true;
+                        log.debug("Translation accepted");
                     }
                 } catch (Exception e) {
                     translationNote = "translation failed (inserted transcript): " + e.getMessage();
                     outText = prepared;
                     tgtLang = srcLang;
+                    log.warn("Translation failed: {}", e.getMessage(), e);
                 }
             }
 
-            // Single final update at end (sanitized once): leave text in place for review/edit/send.
-            boolean ok = replaceInjectedText(outText, false);
+            // Single final reconciliation (sanitize-once result). Allows correcting any unstable streamed chunks.
+            log.debug("Final reconciliation: outText='{}' lastInjected='{}'", outText, lastInjectedTextSafe());
+            boolean ok = replaceInjectedText(outText, true);
             String baseStatus = ok ? "ready: " + preview(outText) : "not-injected (target not secured): " + preview(outText);
             status(translationNote == null ? baseStatus : translationNote + " — " + baseStatus);
+            partial(outText);
+            log.info("Finalize complete: ok={} text='{}' translated={}", ok, outText, translatedApplied);
             if (history != null) {
                 try {
                     history.save(TranslationRecord.ofNew(prepared, srcLang, translatedApplied ? outText : prepared, translatedApplied ? tgtLang : srcLang, "dictation", null, "mic"));
-                } catch (Exception e) { log.debug("history save: {}", e.getMessage()); }
+                } catch (Exception e) { log.debug("history save: {}", e.getMessage(), e); }
             }
         } catch (Exception e) {
-            log.warn("finalize failed: {}", e.getMessage(), e);
+            log.error("finalize failed: {}", e.getMessage(), e);
             status("error: " + e.getMessage());
-        } finally {
-            partial("");
         }
+    }
+
+    private String lastInjectedTextSafe() {
+        synchronized (fieldLock) { return lastInjectedText; }
     }
 
     /** Test hook: run finalize logic directly (no mic/session). */
@@ -313,12 +410,13 @@ public class ChatVoiceTypingController implements AutoCloseable {
         finalizeText(rawText, normalizeLang(langHint));
     }
 
-    /** Test hook: simulate a streaming partial (single-update flow: no in-field injection). */
+    /** Test hook: simulate a streaming partial (chunked append-only). */
     void partialForTest(String rawText, String langHint) {
         String effective = normalizeLang(langHint);
         String text = TranscriptSanitizer.sanitize(rawText);
-        if (text.isEmpty()) { partial(""); return; }
-        handleStreamingPartial(text, effective);
+        if (text.isEmpty()) return;
+        long seq = partialSeq.incrementAndGet();
+        applyStreamingPartial(text, seq);
     }
 
     private static String effectiveLang(String detectedLang, String fallback) {

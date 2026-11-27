@@ -1,19 +1,129 @@
 <configuration>
   <property name="LOG_DIR" value="${GEK_LOG_DIR:-../resources/data/logs}"/>
+
+  <!-- Console appender with full stack traces -->
   <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
-    <encoder><pattern>%d{HH:mm:ss.SSS} %-5level [%thread] %logger - %msg%n</pattern></encoder>
+    <encoder>
+      <pattern>%d{HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %msg%ex{full}%n</pattern>
+    </encoder>
   </appender>
+
+  <!-- Main rolling file appender with full stack traces -->
   <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
     <file>${LOG_DIR}/gek-java.log</file>
     <rollingPolicy class="ch.qos.logback.core.rolling.FixedWindowRollingPolicy">
       <fileNamePattern>${LOG_DIR}/gek-java.%i.log</fileNamePattern>
-      <minIndex>1</minIndex><maxIndex>3</maxIndex>
+      <minIndex>1</minIndex><maxIndex>10</maxIndex>
     </rollingPolicy>
     <triggeringPolicy class="ch.qos.logback.core.rolling.SizeBasedTriggeringPolicy">
-      <maxFileSize>5MB</maxFileSize>
+      <maxFileSize>10MB</maxFileSize>
     </triggeringPolicy>
-    <encoder><pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] %logger - %msg%n</pattern></encoder>
+    <encoder>
+      <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %msg%ex{full}%n</pattern>
+    </encoder>
   </appender>
+
+  <!-- Dedicated hotkey/inject flow log -->
+  <appender name="HOTKEY_LOG" class="ch.qos.logback.core.rolling.RollingFileAppender">
+    <file>${LOG_DIR}/gek-hotkey-inject.log</file>
+    <rollingPolicy class="ch.qos.logback.core.rolling.FixedWindowRollingPolicy">
+      <fileNamePattern>${LOG_DIR}/gek-hotkey-inject.%i.log</fileNamePattern>
+      <minIndex>1</minIndex><maxIndex>10</maxIndex>
+    </rollingPolicy>
+    <triggeringPolicy class="ch.qos.logback.core.rolling.SizeBasedTriggeringPolicy">
+      <maxFileSize>10MB</maxFileSize>
+    </triggeringPolicy>
+    <encoder>
+      <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %msg%ex{full}%n</pattern>
+    </encoder>
+  </appender>
+
+  <!-- Dedicated live chat / dictation flow log -->
+  <appender name="LIVE_CHAT_LOG" class="ch.qos.logback.core.rolling.RollingFileAppender">
+    <file>${LOG_DIR}/gek-live-chat.log</file>
+    <rollingPolicy class="ch.qos.logback.core.rolling.FixedWindowRollingPolicy">
+      <fileNamePattern>${LOG_DIR}/gek-live-chat.%i.log</fileNamePattern>
+      <minIndex>1</minIndex><maxIndex>10</maxIndex>
+    </rollingPolicy>
+    <triggeringPolicy class="ch.qos.logback.core.rolling.SizeBasedTriggeringPolicy">
+      <maxFileSize>10MB</maxFileSize>
+    </triggeringPolicy>
+    <encoder>
+      <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %msg%ex{full}%n</pattern>
+    </encoder>
+  </appender>
+
+  <!-- Logger for hotkey/inject components - DEBUG level, dedicated file -->
+  <logger name="com.gek.inject.WindowsGlobalHotkey" level="DEBUG" additivity="false">
+    <appender-ref ref="HOTKEY_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+  <logger name="com.gek.inject.RobotInputExecutor" level="DEBUG" additivity="false">
+    <appender-ref ref="HOTKEY_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+  <logger name="com.gek.inject.WindowsTextInjector" level="DEBUG" additivity="false">
+    <appender-ref ref="HOTKEY_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+  <logger name="com.gek.inject.ClipboardTextInjector" level="DEBUG" additivity="false">
+    <appender-ref ref="HOTKEY_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+  <logger name="com.gek.inject.WindowsFocusManager" level="DEBUG" additivity="false">
+    <appender-ref ref="HOTKEY_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+  <logger name="com.gek.inject.VoiceCommandInterpreter" level="DEBUG" additivity="false">
+    <appender-ref ref="HOTKEY_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+  <logger name="com.gek.inject.LinuxGlobalHotkey" level="DEBUG" additivity="false">
+    <appender-ref ref="HOTKEY_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+  <logger name="com.gek.inject.GlobalHotkey" level="DEBUG" additivity="false">
+    <appender-ref ref="HOTKEY_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+
+  <!-- Logger for live chat / dictation components - DEBUG level, dedicated file -->
+  <logger name="com.gek.app.LiveTranslateController" level="DEBUG" additivity="false">
+    <appender-ref ref="LIVE_CHAT_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+  <logger name="com.gek.app.ChatVoiceTypingController" level="DEBUG" additivity="false">
+    <appender-ref ref="LIVE_CHAT_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+  <logger name="com.gek.app.DictationController" level="DEBUG" additivity="false">
+    <appender-ref ref="LIVE_CHAT_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+  <logger name="com.gek.app.Main" level="DEBUG" additivity="false">
+    <appender-ref ref="LIVE_CHAT_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+
+  <!-- Audio capture/logging -->
+  <logger name="com.gek.audio.MicCapture" level="DEBUG" additivity="false">
+    <appender-ref ref="LIVE_CHAT_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+  <logger name="com.gek.audio.CommandLoopbackCapture" level="DEBUG" additivity="false">
+    <appender-ref ref="LIVE_CHAT_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+  <logger name="com.gek.audio.AutoAudioSelector" level="DEBUG" additivity="false">
+    <appender-ref ref="LIVE_CHAT_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+  <logger name="com.gek.audio.SpeechSegmenter" level="DEBUG" additivity="false">
+    <appender-ref ref="LIVE_CHAT_LOG"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+
+  <!-- Root logger -->
   <root level="INFO">
     <appender-ref ref="CONSOLE"/>
     <appender-ref ref="FILE"/>

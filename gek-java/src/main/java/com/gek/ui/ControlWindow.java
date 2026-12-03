@@ -24,11 +24,11 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 
 /**
- * Compact main menu + minimal floating control for:
- *  - Voice Typing (translation-oriented, streams translated text into the focused external field/caret; no GEK overlay)
+ * Compact main menu for:
+ *  - Voice Typing (speech-to-text into focused external field/caret)
  *  - Live (mic transcription/translation -> HUD overlay only)
  *  - Playback Transcribe (system/playback audio capture -> HUD overlay only)
- * Devices are auto-selected by default (no manual dropdowns).
+ * Recording state is indicated by the system tray icon: blue=idle, red=recording/capture active.
  */
 public class ControlWindow extends JFrame {
     private static final Logger log = LoggerFactory.getLogger(ControlWindow.class);
@@ -52,8 +52,9 @@ public class ControlWindow extends JFrame {
     private final JToggleButton playbackBtn = new JToggleButton("Playback");
 
     private HudWindow hudWindow;
-    private FloatingControlWindow floatingWindow;
     private TrayIcon trayIcon;
+    private Image trayIdleImage;
+    private Image trayRecordingImage;
 
     public ControlWindow(AppPaths paths, AppSettings settings, SettingsStore store,
                          DictationController dictation, ChatVoiceTypingController chatTyping,
@@ -76,7 +77,7 @@ public class ControlWindow extends JFrame {
 
         status.setAlignmentX(Component.LEFT_ALIGNMENT);
         status.setFont(status.getFont().deriveFont(Font.BOLD, 12f));
-        status.setToolTipText("Voice typing: streams translated text into the focused field (no overlay). Hotkey toggles start/stop; stop leaves text for review/send.");
+        status.setToolTipText("Tray icon: blue=idle, red=recording/capture active. Hotkey toggles voice typing; stop leaves text for review/send.");
         root.add(status);
         root.add(Box.createVerticalStrut(6));
 
@@ -104,13 +105,13 @@ public class ControlWindow extends JFrame {
         // Chat voice typing (translation-oriented, in-field streaming) — no GEK overlay, writes into focused field/caret.
         if (chatTyping != null) {
             chatTyping.setPartialListener(null);
-            chatTyping.setStatusListener(s -> onStatus(FloatingControlWindow.Mode.VOICE_TYPING, "[voice] " + s));
+            chatTyping.setStatusListener(s -> onStatus(Mode.VOICE_TYPING, "[voice] " + s));
         } else if (dictation != null) {
-            dictation.setStatusListener(s -> onStatus(FloatingControlWindow.Mode.VOICE_TYPING, "[voice] " + s));
+            dictation.setStatusListener(s -> onStatus(Mode.VOICE_TYPING, "[voice] " + s));
         }
 
         // Live captions pipeline (overlay-only) — transcripts to HUD only, no caret injection.
-        live.setStatusListener(s -> onStatus(activeLiveFloatingMode(), "[audio] " + s));
+        live.setStatusListener(s -> onStatus(activeLiveMode(), "[audio] " + s));
         live.setTranscriptListener((o, t, m, src) -> {
             if (hudWindow != null && hudWindow.isVisible()) hudWindow.showTranscript(o, t, m + " (" + src + ")");
         });
@@ -127,8 +128,6 @@ public class ControlWindow extends JFrame {
     }
 
     public void showPrimaryOverlay() {
-        ensureFloating();
-        if (floatingWindow != null) floatingWindow.setVisible(true);
         if (trayIcon == null) {
             setVisible(true);
         } else {
@@ -142,8 +141,7 @@ public class ControlWindow extends JFrame {
     private JMenuBar buildMenuBar() {
         JMenuBar mb = new JMenuBar();
         JMenu app = new JMenu("Menu");
-        JMenuItem showFloat = new JMenuItem("Show Floating Controls");
-        showFloat.addActionListener(e -> { ensureFloating(); floatingWindow.setVisible(true); });
+
         JMenuItem hud = new JMenuItem("Toggle Transcript HUD");
         hud.addActionListener(e -> toggleHud());
         JMenuItem historyItem = new JMenuItem("History");
@@ -154,7 +152,7 @@ public class ControlWindow extends JFrame {
         settingsItem.addActionListener(e -> new SettingsWindow(this, paths, settings, store).setVisible(true));
         JMenuItem hide = new JMenuItem("Hide");
         hide.addActionListener(e -> setVisible(false));
-        app.add(showFloat); app.add(hud); app.addSeparator();
+        app.add(hud); app.addSeparator();
         app.add(historyItem); app.add(notesItem); app.add(settingsItem);
         app.addSeparator(); app.add(hide);
         mb.add(app);
@@ -203,7 +201,7 @@ public class ControlWindow extends JFrame {
             voiceBtn.setSelected(false);
             return;
         }
-        syncUi(FloatingControlWindow.Mode.VOICE_TYPING, "Starting voice typing...");
+        syncUi(Mode.VOICE_TYPING, "Starting voice typing...");
         new Thread(() -> {
             try {
                 if (chatTyping != null) {
@@ -211,7 +209,7 @@ public class ControlWindow extends JFrame {
                 } else {
                     dictation.start();
                 }
-                SwingUtilities.invokeLater(() -> syncUi(FloatingControlWindow.Mode.VOICE_TYPING, "Voice typing (in-field, auto mic)"));
+                SwingUtilities.invokeLater(() -> syncUi(Mode.VOICE_TYPING, "Voice typing (in-field, auto mic)"));
             } catch (Exception ex) {
                 log.warn("voice typing start failed: {}", ex.getMessage(), ex);
                 SwingUtilities.invokeLater(() -> { syncUi(null, "Voice typing failed: " + rootMsg(ex)); voiceBtn.setSelected(false); });
@@ -220,11 +218,11 @@ public class ControlWindow extends JFrame {
     }
 
     private void startLiveMic() {
-        syncUi(FloatingControlWindow.Mode.LIVE_MIC, "Starting live mic...");
+        syncUi(Mode.LIVE_MIC, "Starting live mic...");
         new Thread(() -> {
             try {
                 live.startMic();
-                SwingUtilities.invokeLater(() -> syncUi(FloatingControlWindow.Mode.LIVE_MIC, "Live (auto mic)"));
+                SwingUtilities.invokeLater(() -> syncUi(Mode.LIVE_MIC, "Live (auto mic)"));
             } catch (Exception ex) {
                 log.warn("live mic start failed: {}", ex.getMessage(), ex);
                 SwingUtilities.invokeLater(() -> { syncUi(null, "Live failed: " + rootMsg(ex)); liveBtn.setSelected(false); });
@@ -233,7 +231,7 @@ public class ControlWindow extends JFrame {
     }
 
     private void startPlaybackTranscribe() {
-        syncUi(FloatingControlWindow.Mode.PLAYBACK_TRANSCRIBE, "Starting playback capture...");
+        syncUi(Mode.PLAYBACK_TRANSCRIBE, "Starting playback capture...");
         new Thread(() -> {
             try {
                 String src = AutoAudioSelector.resolveLoopbackSource(settings);
@@ -247,7 +245,7 @@ public class ControlWindow extends JFrame {
                 CommandLoopbackCapture lb = new CommandLoopbackCapture(16000, v(settings.chunk_duration, 0.25f), src);
                 live.startLoopback(lb);
                 String label = src == null ? "default" : src;
-                SwingUtilities.invokeLater(() -> syncUi(FloatingControlWindow.Mode.PLAYBACK_TRANSCRIBE, "Playback: " + shortPreview(label, 22)));
+                SwingUtilities.invokeLater(() -> syncUi(Mode.PLAYBACK_TRANSCRIBE, "Playback: " + shortPreview(label, 22)));
             } catch (Exception ex) {
                 log.warn("playback start failed: {}", ex.getMessage(), ex);
                 SwingUtilities.invokeLater(() -> { syncUi(null, "Playback failed: " + rootMsg(ex)); playbackBtn.setSelected(false); });
@@ -261,27 +259,19 @@ public class ControlWindow extends JFrame {
         try { live.stop(); } catch (Exception ignored) {}
     }
 
-    private void syncUi(FloatingControlWindow.Mode fmode, String msg) {
+    private void syncUi(Mode mode, String msg) {
         status.setText(msg == null ? "Ready" : msg);
-        if (fmode == null) {
+        if (mode == null) {
             voiceBtn.setSelected(false); liveBtn.setSelected(false); playbackBtn.setSelected(false);
         }
-        if (floatingWindow != null) {
-            if (fmode == null) floatingWindow.clearActive(); else floatingWindow.setActiveMode(fmode);
-            floatingWindow.setStatusText(msg);
-            updateMicIndicator(fmode, msg);
-        }
+        updateTrayRecordingState(mode, msg);
     }
 
-    private void onStatus(FloatingControlWindow.Mode mode, String msg) {
+    private void onStatus(Mode mode, String msg) {
         SwingUtilities.invokeLater(() -> {
             String ui = compactStatus(msg);
             status.setText(shortPreview(ui, 60));
-            if (floatingWindow != null) {
-                if (mode != null) floatingWindow.setActiveMode(mode);
-                floatingWindow.setStatusText(shortPreview(ui.replace("[voice] ", "").replace("[audio] ", ""), 28));
-                updateMicIndicator(mode, msg);
-            }
+            updateTrayRecordingState(mode, msg);
         });
     }
 
@@ -314,35 +304,30 @@ public class ControlWindow extends JFrame {
         return "[audio] " + (body.isBlank() ? "Active" : "Active");
     }
 
-    private void updateMicIndicator(FloatingControlWindow.Mode mode, String msg) {
-        if (floatingWindow == null) return;
-        boolean active = mode == FloatingControlWindow.Mode.VOICE_TYPING || mode == FloatingControlWindow.Mode.LIVE_MIC;
+    private void updateTrayRecordingState(Mode mode, String msg) {
+        boolean active = mode != null;
         String lower = msg == null ? "" : msg.toLowerCase();
         if (active && (lower.contains("stopped") || lower.contains("failed") || lower.contains("error") || lower.contains("not injected"))) {
             active = false;
         }
-        String label = (mode == FloatingControlWindow.Mode.PLAYBACK_TRANSCRIBE) ? "Playback" : "Mic";
-        floatingWindow.setMicActive(active, label);
+        if (trayIcon != null) {
+            trayIcon.setImage(active ? trayRecordingImage : trayIdleImage);
+            String label = switch (mode) {
+                case VOICE_TYPING -> "Voice typing";
+                case LIVE_MIC -> "Live mic";
+                case PLAYBACK_TRANSCRIBE -> "Playback capture";
+                case null -> "Idle";
+            };
+            trayIcon.setToolTip(active ? "GEK - Recording: " + label : "GEK - Idle");
+        }
     }
 
-    private FloatingControlWindow.Mode activeLiveFloatingMode() {
-        if (playbackBtn.isSelected()) return FloatingControlWindow.Mode.PLAYBACK_TRANSCRIBE;
-        if (liveBtn.isSelected()) return FloatingControlWindow.Mode.LIVE_MIC;
+    private Mode activeLiveMode() {
+        if (playbackBtn.isSelected()) return Mode.PLAYBACK_TRANSCRIBE;
+        if (liveBtn.isSelected()) return Mode.LIVE_MIC;
         return null;
     }
 
-    private void ensureFloating() {
-        if (floatingWindow != null) return;
-        floatingWindow = new FloatingControlWindow(this);
-        floatingWindow.setModeAction(mode -> {
-            if (mode == null) { stopAllModes(); syncUi(null, "Ready"); return; }
-            switch (mode) {
-                case VOICE_TYPING -> { voiceBtn.setSelected(true); onModePressed(Mode.VOICE_TYPING, true); }
-                case LIVE_MIC -> { liveBtn.setSelected(true); onModePressed(Mode.LIVE_MIC, true); }
-                case PLAYBACK_TRANSCRIBE -> { playbackBtn.setSelected(true); onModePressed(Mode.PLAYBACK_TRANSCRIBE, true); }
-            }
-        });
-    }
 
     private void toggleHud() {
         if (hudWindow == null) hudWindow = new HudWindow(this);
@@ -356,8 +341,6 @@ public class ControlWindow extends JFrame {
         log.debug("toggleDictationFromHotkey invoked threadId={} selected={} hasExternalTarget={}",
                 tid, voiceBtn.isSelected(), WindowsFocusManager.hasExternalTarget());
         SwingUtilities.invokeLater(() -> {
-            ensureFloating();
-            if (floatingWindow != null && !floatingWindow.isVisible()) floatingWindow.setVisible(true);
             boolean activate = !voiceBtn.isSelected();
             log.info("Hotkey toggle voice typing activate={} threadId={}", activate, Thread.currentThread().getId());
             voiceBtn.setSelected(activate);
@@ -368,20 +351,30 @@ public class ControlWindow extends JFrame {
     private void setupTray() {
         if (!SystemTray.isSupported()) return;
         try {
-            java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB);
-            Graphics2D g = img.createGraphics();
-            g.setColor(new Color(30, 144, 255)); g.fillOval(1, 1, 14, 14); g.dispose();
+            trayIdleImage = createTrayImage(new Color(30, 144, 255));
+            trayRecordingImage = createTrayImage(new Color(220, 50, 50));
             PopupMenu menu = new PopupMenu();
             MenuItem show = new MenuItem("Show Menu (avoid during typing)"); show.addActionListener(e -> SwingUtilities.invokeLater(() -> { setVisible(true); setState(Frame.NORMAL); }));
-            MenuItem floatItem = new MenuItem("Floating Controls"); floatItem.addActionListener(e -> SwingUtilities.invokeLater(() -> { ensureFloating(); floatingWindow.setVisible(true); }));
             MenuItem toggle = new MenuItem("Toggle Voice Typing"); toggle.addActionListener(e -> toggleDictationFromHotkey());
             MenuItem quit = new MenuItem("Quit"); quit.addActionListener(e -> { shutdown(); dispose(); System.exit(0); });
-            menu.add(show); menu.add(floatItem); menu.add(toggle); menu.addSeparator(); menu.add(quit);
-            trayIcon = new TrayIcon(img, "GEK", menu);
+            menu.add(show); menu.add(toggle); menu.addSeparator(); menu.add(quit);
+            trayIcon = new TrayIcon(trayIdleImage, "GEK - Idle", menu);
             trayIcon.setImageAutoSize(true);
-            trayIcon.addActionListener(e -> SwingUtilities.invokeLater(() -> { ensureFloating(); if (floatingWindow != null) floatingWindow.setVisible(true); }));
+            trayIcon.addActionListener(e -> SwingUtilities.invokeLater(() -> { setVisible(true); setState(Frame.NORMAL); }));
             SystemTray.getSystemTray().add(trayIcon);
         } catch (Exception e) { log.debug("Tray init failed: {}", e.getMessage()); }
+    }
+
+    private static Image createTrayImage(Color color) {
+        java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = img.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setColor(color);
+        g.fillOval(1, 1, 14, 14);
+        g.setColor(new Color(255, 255, 255, 180));
+        g.drawOval(1, 1, 13, 13);
+        g.dispose();
+        return img;
     }
 
     private void shutdown() {

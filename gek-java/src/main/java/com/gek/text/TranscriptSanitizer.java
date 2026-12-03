@@ -12,6 +12,9 @@ public final class TranscriptSanitizer {
     private static final Pattern ARTIFACTS = Pattern.compile(
             "(?i)(\\[(?:\\s*(?:blank_audio|silence|music|applause|laughter|noise|inaudible|_beg_|_tt_\\d*)\\s*)\\]"
             + "|\\((?:\\s*(?:blank audio|silence|music|applause|laughter|noise|inaudible)\\s*)\\))");
+    // Oral/chat output should be speakable text only; parenthesized/bracketed annotations like
+    // (case), (laughs), [music] metadata are kept for playback/audio-endpoint transcription.
+    private static final Pattern ORAL_PAREN_ANNOTATIONS = Pattern.compile("\\([^)]*\\)|\\[[^]]*\\]");
     private static final Pattern MULTI_SPACE = Pattern.compile("\\s{2,}");
 
     private TranscriptSanitizer() {}
@@ -23,6 +26,21 @@ public final class TranscriptSanitizer {
         // also drop standalone marker-like remnants that lost brackets/parens in odd outputs
         s = s.replace("[BLANK_AUDIO]", " ").replace("[ Silence ]", " ").replace("[silence]", " ");
         s = MULTI_SPACE.matcher(s).replaceAll(" ").trim();
+        return s;
+    }
+
+    /**
+     * Oral/chat sanitization: remove non-speech artifacts and parenthesized/bracketed annotations
+     * so live chat voice typing stays speakable text. Playback/audio-endpoint transcription should
+     * use {@link #sanitize(String)} to preserve annotations.
+     */
+    public static String sanitizeForOralChat(String text) {
+        String s = sanitize(text);
+        if (s.isEmpty()) return "";
+        s = ORAL_PAREN_ANNOTATIONS.matcher(s).replaceAll(" ");
+        s = MULTI_SPACE.matcher(s).replaceAll(" ").trim();
+        // clean dangling punctuation left by removed annotations, e.g. "hello , world"
+        s = s.replaceAll("\\s+([,.;:!?])", "$1").trim();
         return s;
     }
 

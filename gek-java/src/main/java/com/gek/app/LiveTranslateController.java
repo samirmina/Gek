@@ -21,6 +21,7 @@ import com.gek.inference.TranscriptionResult;
 import com.gek.inference.TranslationEngine;
 import com.gek.inference.WindowedStreamingSession;
 import com.gek.text.SynonymReplacer;
+import com.gek.text.TranscriptSanitizer;
 import com.gek.text.TranslationPostProcessor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -156,7 +157,7 @@ public class LiveTranslateController implements AutoCloseable {
 
     private void onStreamingPartial(String text) {
         if (!running.get()) return;
-        String t = text == null ? "" : text.trim();
+        String t = TranscriptSanitizer.sanitize(text);
         if (t.isEmpty()) return;
         TranscriptListener l = transcriptListener;
         if (l != null) {
@@ -166,7 +167,7 @@ public class LiveTranslateController implements AutoCloseable {
 
     private void onStreamingFinal(String text, String langHint) {
         if (!running.get()) return;
-        String t = text == null ? "" : text.trim();
+        String t = TranscriptSanitizer.sanitize(text);
         if (t.isEmpty()) return;
         exec.submit(() -> handleTranscript(t, langHint, label(), false));
     }
@@ -183,7 +184,7 @@ public class LiveTranslateController implements AutoCloseable {
             WavWriter.writeFloatMono16k(tmp, samples);
             String langHint = norm(settings.source_language);
             TranscriptionResult tr = stt.transcribe(tmp, langHint).join();
-            String text = tr.text()==null?"":tr.text().trim();
+            String text = TranscriptSanitizer.sanitize(tr.text());
             log.debug("STT result: text='{}' lang={} conf={} dur={}", text, tr.language(), tr.confidence(), tr.durationSec());
             if (text.isEmpty()) { log.debug("Empty STT result, skipping"); return; }
             String src = tr.language()!=null?tr.language(): (langHint!=null?langHint:"auto");

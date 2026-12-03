@@ -292,14 +292,16 @@ public class ControlWindow extends JFrame {
         String lower = body.toLowerCase();
         if (voice) {
             if (lower.startsWith("ready:")) return "[voice] Ready (in field)";
-            if (lower.startsWith("injected:")) return "[voice] Ready (in field)";
+            if (lower.startsWith("injected:") || lower.startsWith("final")) return "[voice] Done";
+            if (lower.startsWith("kept (no-delete)")) return "[voice] Kept";
             if (lower.startsWith("not-injected")) return "[voice] Not injected (target not secured)";
             if (lower.startsWith("command:")) return "[voice] " + body;
             if (lower.startsWith("command-failed")) return "[voice] " + body;
             if (lower.startsWith("discarded")) return "[voice] Discarded";
             if (lower.startsWith("translation unavailable") || lower.startsWith("translation failed")) return "[voice] " + body;
             if (lower.startsWith("error:")) return "[voice] Error";
-            if (lower.startsWith("listening")) return "[voice] Listening";
+            if (lower.startsWith("listening")) return "[voice] Listening…";
+            if (lower.startsWith("transcribing") || lower.startsWith("translating") || lower.startsWith("typing")) return "[voice] Typing…";
             if (lower.startsWith("starting") || lower.startsWith("stopping") || lower.startsWith("stopped")) return "[voice] " + body;
             return "[voice] Active";
         }
@@ -341,6 +343,8 @@ public class ControlWindow extends JFrame {
         log.debug("toggleDictationFromHotkey invoked threadId={} selected={} hasExternalTarget={}",
                 tid, voiceBtn.isSelected(), WindowsFocusManager.hasExternalTarget());
         SwingUtilities.invokeLater(() -> {
+            ensureFloating();
+            if (floatingWindow != null && !floatingWindow.isVisible()) floatingWindow.setVisible(true);
             boolean activate = !voiceBtn.isSelected();
             log.info("Hotkey toggle voice typing activate={} threadId={}", activate, Thread.currentThread().getId());
             voiceBtn.setSelected(activate);

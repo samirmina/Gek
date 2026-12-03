@@ -269,6 +269,7 @@ public class ControlWindow extends JFrame {
         if (floatingWindow != null) {
             if (fmode == null) floatingWindow.clearActive(); else floatingWindow.setActiveMode(fmode);
             floatingWindow.setStatusText(msg);
+            updateMicIndicator(fmode, msg);
         }
     }
 
@@ -279,6 +280,7 @@ public class ControlWindow extends JFrame {
             if (floatingWindow != null) {
                 if (mode != null) floatingWindow.setActiveMode(mode);
                 floatingWindow.setStatusText(shortPreview(ui.replace("[voice] ", "").replace("[audio] ", ""), 28));
+                updateMicIndicator(mode, msg);
             }
         });
     }
@@ -310,6 +312,17 @@ public class ControlWindow extends JFrame {
         if (lower.startsWith("error:")) return "[audio] Error";
         if (body.startsWith("[") && body.contains("]")) return "[audio] Transcribing";
         return "[audio] " + (body.isBlank() ? "Active" : "Active");
+    }
+
+    private void updateMicIndicator(FloatingControlWindow.Mode mode, String msg) {
+        if (floatingWindow == null) return;
+        boolean active = mode == FloatingControlWindow.Mode.VOICE_TYPING || mode == FloatingControlWindow.Mode.LIVE_MIC;
+        String lower = msg == null ? "" : msg.toLowerCase();
+        if (active && (lower.contains("stopped") || lower.contains("failed") || lower.contains("error") || lower.contains("not injected"))) {
+            active = false;
+        }
+        String label = (mode == FloatingControlWindow.Mode.PLAYBACK_TRANSCRIBE) ? "Playback" : "Mic";
+        floatingWindow.setMicActive(active, label);
     }
 
     private FloatingControlWindow.Mode activeLiveFloatingMode() {

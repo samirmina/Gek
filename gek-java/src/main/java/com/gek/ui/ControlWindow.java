@@ -337,8 +337,12 @@ public class ControlWindow extends JFrame {
 
     public void toggleDictationFromHotkey() {
         WindowsFocusManager.captureForeground();
+        long tid = Thread.currentThread().getId();
+        log.debug("toggleDictationFromHotkey invoked threadId={} selected={} hasExternalTarget={}",
+                tid, voiceBtn.isSelected(), WindowsFocusManager.hasExternalTarget());
         SwingUtilities.invokeLater(() -> {
             boolean activate = !voiceBtn.isSelected();
+            log.info("Hotkey toggle voice typing activate={} threadId={}", activate, Thread.currentThread().getId());
             voiceBtn.setSelected(activate);
             onModePressed(Mode.VOICE_TYPING, activate);
         });

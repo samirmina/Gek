@@ -59,11 +59,13 @@ class ChatVoiceTypingControllerTest {
     static class FakeTranslator implements TranslationEngine {
         volatile String translated = "translated";
         volatile RuntimeException throwOnTranslate;
+        final java.util.concurrent.ConcurrentHashMap<String, String> map = new java.util.concurrent.ConcurrentHashMap<>();
         final List<String[]> calls = new CopyOnWriteArrayList<>();
         @Override public CompletableFuture<String> translate(String text, String sourceLang, String targetLang) {
             calls.add(new String[]{text, sourceLang, targetLang});
             if (throwOnTranslate != null) return CompletableFuture.failedFuture(throwOnTranslate);
-            return CompletableFuture.completedFuture(translated);
+            String key = sourceLang + "|" + targetLang + "|" + text;
+            return CompletableFuture.completedFuture(map.getOrDefault(key, translated));
         }
         @Override public void close() {}
     }
@@ -103,7 +105,7 @@ class ChatVoiceTypingControllerTest {
             assertEquals("hello world", input.actions.get(0).text(), "left for review (no trailing space)");
             assertTrue(tr.calls.isEmpty(), "no translation when src==tgt");
             assertTrue(statuses.stream().anyMatch(m -> m.startsWith("ready: ")), "final left ready for review");
-            assertEquals("", lastPartial.get(), "partial cleared after finalize");
+            assertEquals("hello world", lastPartial.get(), "partial reflects finalized text");
 
             assertEquals(1, repo.count());
             TranslationRecord r = repo.recent(1).get(0);
@@ -405,25 +407,25 @@ class ChatVoiceTypingControllerTest {
     }
 
     @Test
-    void streamingPartialDoesNotInjectDuringListening_singleFinalUpdateOnStop() throws Exception {
-        // Claude-like single-update flow: no in-field injection while speaking; one sanitized/composed
-        // update is written on finalize (hotkey stop).
+    void streamingPartialAppendsChunks_noFullRewrite_finalSanitizeOnceOnStop() throws Exception {
+        // Chunked streaming: stable text appears during listening as append-only chunks (no full-buffer
+        // delete/rewrite). Sanitization/reconciliation is authoritative once on hotkey stop/finalize.
         AppSettings s = AppSettings.defaults();
-        s.source_language = "es";
+        s.source_language = "en";
         s.target_language = "en";
         FakeTranslator tr = new FakeTranslator();
-        tr.translated = "hello world";
         FakeInput input = new FakeInput();
         try (ChatVoiceTypingController c = newController(s, tr, input, null)) {
-            c.partialForTest("hola", "es");
-            c.partialForTest("hola mundo", "es");
-            assertTrue(input.actions.isEmpty(), "partials must not inject into the field while listening");
+            c.partialForTest("hello", "en");
+            c.partialForTest("hello world", "en"); // makes "hello" stable (common prefix)
+            assertFalse(input.actions.isEmpty(), "stable chunk should appear during listening");
+            assertFalse(hasBackspace(input.actions, 1), "streaming must not delete/rewrite full buffer");
+            String injected = injectedText(input.actions);
+            assertTrue(injected.startsWith("hello"), "stable prefix appended");
 
-            c.finalizeForTest("hola mundo", "es");
-            assertEquals(1, input.actions.size(), "single final update on stop");
-            assertEquals(InputAction.Kind.TYPE_TEXT, input.actions.get(0).kind());
-            assertEquals("hello world", input.actions.get(0).text(), "final translated text left for review");
-            assertTrue(tr.calls.stream().anyMatch(a -> "hola mundo".equals(a[0]) && "es".equals(a[1]) && "en".equals(a[2])));
+            c.finalizeForTest("hello world", "en");
+            assertFalse(hasBackspace(input.actions, injected.length()), "final must not backspace entire streamed buffer");
+            assertEquals("hello world", injectedText(input.actions), "final sanitized-once text present");
         }
     }
 
@@ -436,6 +438,19 @@ class ChatVoiceTypingControllerTest {
         assertEquals(0, ChatVoiceTypingController.commonPrefixLength(null, "x"));
     }
 
+    private static String injectedText(List<InputAction> actions) {
+        StringBuilder sb = new StringBuilder();
+        for (InputAction a : actions) {
+            if (a == null) continue;
+            if (a.kind() == InputAction.Kind.TYPE_TEXT && a.text() != null) sb.append(a.text());
+            else if (a.kind() == InputAction.Kind.BACKSPACE) {
+                int n = Math.max(1, a.count());
+                for (int i = 0; i < n && sb.length() > 0; i++) sb.deleteCharAt(sb.length() - 1);
+            }
+        }
+        return sb.toString();
+    }
+
     private static boolean hasBackspace(List<InputAction> actions, int count) {
         for (InputAction a : actions) {
             if (a.kind() == InputAction.Kind.BACKSPACE && a.count() == count) return true;
@@ -444,7 +459,7 @@ class ChatVoiceTypingControllerTest {
     }
 
     @Test
-    void streamingPartialNoInjection_translationFallbackAppliedOnFinalOnly() throws Exception {
+    void streamingPartialChunked_translationFallbackAppliedOnFinalOnly() throws Exception {
         AppSettings s = AppSettings.defaults();
         s.source_language = "es";
         s.target_language = "en";
@@ -453,11 +468,96 @@ class ChatVoiceTypingControllerTest {
         FakeInput input = new FakeInput();
         try (ChatVoiceTypingController c = newController(s, tr, input, null)) {
             c.partialForTest("hola", "es");
-            assertTrue(input.actions.isEmpty(), "no injection while listening");
+            c.partialForTest("hola mundo", "es"); // commits stable chunk
+            assertFalse(hasBackspace(input.actions, 1), "no full rewrite during streaming");
 
-            c.finalizeForTest("hola", "es");
-            assertEquals(1, input.actions.size(), "single final update on stop");
-            assertEquals("hola", input.actions.get(0).text(), "fallback to transcript on finalize when translation fails");
+            c.finalizeForTest("hola mundo", "es");
+            assertEquals("hola mundo", injectedText(input.actions), "fallback to transcript on finalize when translation fails");
+        }
+    }
+
+    @Test
+    void finalizeDivergentText_neverDeletesInjectedText() throws Exception {
+        AppSettings s = AppSettings.defaults();
+        s.source_language = "en";
+        s.target_language = "en";
+        FakeInput input = new FakeInput();
+        List<String> statuses = new CopyOnWriteArrayList<>();
+        List<String> partials = new CopyOnWriteArrayList<>();
+        try (ChatVoiceTypingController c = newController(s, new FakeTranslator(), input, null)) {
+            c.setStatusListener(statuses::add);
+            c.setPartialListener(partials::add);
+            c.partialForTest("hello world", "en");
+            c.partialForTest("hello world again", "en"); // commits stable prefix
+            String before = injectedText(input.actions);
+            assertFalse(before.isEmpty(), "streaming should have injected stable text");
+
+            c.finalizeForTest("completely different", "en");
+            assertFalse(input.actions.stream().anyMatch(a -> a.kind() == InputAction.Kind.BACKSPACE),
+                    "no-delete policy: finalize must never backspace");
+            assertEquals(before, injectedText(input.actions), "divergent final must not rewrite injected text");
+            assertTrue(statuses.stream().anyMatch(m -> m.contains("kept (no-delete)")),
+                    "status should report kept text and final");
+            assertEquals(before, partials.get(partials.size() - 1), "partial listener should expose kept injected text");
+        }
+    }
+
+    @Test
+    void finalizeSanitizedShrink_neverDeletesInjectedText() throws Exception {
+        AppSettings s = AppSettings.defaults();
+        s.source_language = "en";
+        s.target_language = "en";
+        FakeInput input = new FakeInput();
+        try (ChatVoiceTypingController c = newController(s, new FakeTranslator(), input, null)) {
+            c.partialForTest("hello", "en");
+            c.partialForTest("hello world", "en");
+            String before = injectedText(input.actions);
+            assertTrue(before.startsWith("hello"));
+
+            c.finalizeForTest("[BLANK_AUDIO]", "en");
+            assertFalse(input.actions.stream().anyMatch(a -> a.kind() == InputAction.Kind.BACKSPACE),
+                    "sanitized-empty final must not delete injected text");
+            assertEquals(before, injectedText(input.actions));
+        }
+    }
+
+    @Test
+    void finalizeExtendsInjectedTranscript_appendsOnly() throws Exception {
+        AppSettings s = AppSettings.defaults();
+        s.source_language = "en";
+        s.target_language = "en";
+        FakeInput input = new FakeInput();
+        try (ChatVoiceTypingController c = newController(s, new FakeTranslator(), input, null)) {
+            c.partialForTest("hello", "en");
+            c.partialForTest("hello world", "en");
+            String before = injectedText(input.actions);
+            c.finalizeForTest("hello world again", "en");
+            assertFalse(input.actions.stream().anyMatch(a -> a.kind() == InputAction.Kind.BACKSPACE),
+                    "final extension must not backspace");
+            String after = injectedText(input.actions);
+            assertTrue(after.startsWith(before));
+            assertEquals("hello world again", after);
+        }
+    }
+
+    @Test
+    void finalizeTranslationRevision_divergentNeverDeletes() throws Exception {
+        AppSettings s = AppSettings.defaults();
+        s.source_language = "es";
+        s.target_language = "en";
+        FakeTranslator tr = new FakeTranslator();
+        FakeInput input = new FakeInput();
+        List<String> statuses = new CopyOnWriteArrayList<>();
+        try (ChatVoiceTypingController c = newController(s, tr, input, null)) {
+            c.setStatusListener(statuses::add);
+            c.partialForTest("hola", "es");
+            c.partialForTest("hola mundo", "es");
+            String before = injectedText(input.actions);
+            tr.map.put("es|en|hola mundo", "different translation");
+            c.finalizeForTest("hola mundo", "es");
+            assertFalse(input.actions.stream().anyMatch(a -> a.kind() == InputAction.Kind.BACKSPACE));
+            assertEquals(before, injectedText(input.actions));
+            assertTrue(statuses.stream().anyMatch(m -> m.contains("kept (no-delete)")));
         }
     }
 }

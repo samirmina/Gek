@@ -50,6 +50,12 @@ public class AppSettings {
     public Boolean dictation_enabled = Boolean.TRUE;
     public String inference_mode = "native"; // native (default, Java migration path) | sidecar (temporary Python fallback, requires ML deps)
     public String sidecar_python = ""; // optional override path
+    // STT accuracy/perf tuning (applied to whisper-server / CLI where supported; in-JVM shim uses limited subset)
+    public String whisper_initial_prompt = null; // bias toward domain terms/context (max tokens vary by model)
+    public Boolean whisper_carry_initial_prompt = Boolean.FALSE;
+    public Boolean whisper_suppress_non_speech_tokens = Boolean.FALSE;
+    public Double whisper_temperature = 0.0;
+    public Double whisper_temperature_inc = 0.2;
     public Map<String, Object> extra = new LinkedHashMap<>();
 
     @JsonAnySetter

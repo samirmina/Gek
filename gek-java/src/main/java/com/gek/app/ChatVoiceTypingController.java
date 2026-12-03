@@ -276,9 +276,10 @@ public class ChatVoiceTypingController implements AutoCloseable {
     }
 
     /**
-     * Reconcile field with {@code newText}. Used for single final update at stop.
-     * Uses delta/common-prefix editing to minimize key events (single final pass).
-     * Returns true if field was updated (or no change needed).
+     * Reconcile field with {@code newText} using append-only injection. Never deletes/backspaces
+     * already-injected text, preserving user trust and avoiding destructive rewrites. If the final
+     * text extends what was injected, only the missing suffix is appended. If the final text diverges
+     * from injected text, no deletion is performed; we keep the injected content and log the divergence.
      */
     private boolean replaceInjectedText(String newText, boolean allowWhenPaused) {
         String next = newText == null ? "" : newText;
@@ -286,30 +287,29 @@ public class ChatVoiceTypingController implements AutoCloseable {
             if (next.equals(lastInjectedText)) { log.debug("replaceInjectedText: no change needed"); return true; }
             if (autoUpdatePaused && !allowWhenPaused) { log.debug("replaceInjectedText: paused and not allowed"); return false; }
             String prev = lastInjectedText;
-            int prefix = commonPrefixLength(prev, next);
-            int remove = prev.length() - prefix;
-            String suffix = next.substring(prefix);
-            List<InputAction> actions = new ArrayList<>(2);
-            if (remove > 0) actions.add(InputAction.backspace(remove));
-            if (!suffix.isEmpty()) actions.add(InputAction.typeText(suffix));
-            if (actions.isEmpty()) {
-                lastInjectedText = next;
-                log.debug("replaceInjectedText: empty actions, updated");
-                return true;
-            }
-            log.debug("replaceInjectedText: prev='{}' next='{}' remove={} suffix='{}'", prev, next, remove, suffix);
-            boolean ok = input.executeAll(actions, false);
-            if (ok) {
-                lastInjectedText = next;
-                autoUpdatePaused = false;
-                log.info("replaceInjectedText: OK, lastInjected='{}'", lastInjectedText);
-                return true;
-            } else {
+
+            if (next.startsWith(prev)) {
+                String suffix = next.substring(prev.length());
+                if (suffix.isEmpty()) { return true; }
+                log.debug("replaceInjectedText: append-only suffix='{}' prevLen={} nextLen={}", suffix, prev.length(), next.length());
+                boolean ok = input.executeAll(List.of(InputAction.typeText(suffix)), false);
+                if (ok) {
+                    lastInjectedText = next;
+                    autoUpdatePaused = false;
+                    log.info("replaceInjectedText: OK (append), lastInjected='{}'", lastInjectedText);
+                    return true;
+                }
                 if (!allowWhenPaused) autoUpdatePaused = true;
                 status("not-injected (target not secured)");
-                log.warn("replaceInjectedText: injection failed, autoUpdatePaused={}", autoUpdatePaused);
+                log.warn("replaceInjectedText: append injection failed, autoUpdatePaused={}", autoUpdatePaused);
                 return false;
             }
+
+            int prefix = commonPrefixLength(prev, next);
+            log.warn("replaceInjectedText: no-delete policy kept injected text; divergence at prefix={} prevLen={} nextLen={} prev='{}' next='{}'",
+                    prefix, prev.length(), next.length(), prev, next);
+            partial(prev);
+            return true;
         }
     }
 
@@ -382,13 +382,22 @@ public class ChatVoiceTypingController implements AutoCloseable {
                 }
             }
 
-            // Single final reconciliation (sanitize-once result). Allows correcting any unstable streamed chunks.
-            log.debug("Final reconciliation: outText='{}' lastInjected='{}'", outText, lastInjectedTextSafe());
+            // Single final reconciliation (sanitize-once result). Append-only: never delete/rewrite injected text.
+            String beforeInject = lastInjectedTextSafe();
+            log.debug("Final reconciliation: outText='{}' lastInjected='{}'", outText, beforeInject);
             boolean ok = replaceInjectedText(outText, true);
-            String baseStatus = ok ? "ready: " + preview(outText) : "not-injected (target not secured): " + preview(outText);
+            String actual = lastInjectedTextSafe();
+            String baseStatus;
+            if (ok && actual.equals(outText)) {
+                baseStatus = "ready: " + preview(outText);
+            } else if (ok && !actual.equals(outText)) {
+                baseStatus = "kept (no-delete): " + preview(actual) + " | final: " + preview(outText);
+            } else {
+                baseStatus = "not-injected (target not secured): " + preview(outText);
+            }
             status(translationNote == null ? baseStatus : translationNote + " — " + baseStatus);
-            partial(outText);
-            log.info("Finalize complete: ok={} text='{}' translated={}", ok, outText, translatedApplied);
+            partial(actual);
+            log.info("Finalize complete: ok={} actual='{}' final='{}' translated={}", ok, actual, outText, translatedApplied);
             if (history != null) {
                 try {
                     history.save(TranslationRecord.ofNew(prepared, srcLang, translatedApplied ? outText : prepared, translatedApplied ? tgtLang : srcLang, "dictation", null, "mic"));

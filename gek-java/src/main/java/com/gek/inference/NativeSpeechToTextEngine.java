@@ -85,16 +85,11 @@ public class NativeSpeechToTextEngine implements StreamingSpeechToTextEngine {
 
     private TranscriptionResult transcribeWithWhisperCpp(Path wavPath, String languageHint) throws Exception {
         if (!Files.exists(wavPath)) throw new InferenceUnavailableException("Audio file not found: " + wavPath);
-        List<String> cmd = new ArrayList<>();
-        cmd.add(runtime.binary().orElseThrow());
-        cmd.add("-m"); cmd.add(runtime.model().orElseThrow().toString());
-        cmd.add("-f"); cmd.add(wavPath.toAbsolutePath().toString());
-        cmd.add("-nt"); // no timestamps
-        String reqLang = normalizeLang(languageHint);
-        if (reqLang != null) { cmd.add("-l"); cmd.add(reqLang); } else { cmd.add("-l"); cmd.add("auto"); }
+        List<String> cmd = buildWhisperCppCommand(wavPath, languageHint);
         NativeProcessResult r = NativeProcessRunner.run(cmd, paths != null ? paths.projectRoot() : null, null, Duration.ofMinutes(10));
         String combined = (r.stdout() == null ? "" : r.stdout()) + "\n" + (r.stderr() == null ? "" : r.stderr());
         String text = extractText(r.stdout(), r.stderr());
+        String reqLang = normalizeLang(languageHint);
         String detected = extractDetectedLanguage(combined);
         String outLang = reqLang != null ? reqLang : detected;
         if (isFailureOutput(combined, text) || (r.exitCode() != 0 && (text == null || text.isBlank()))) {
@@ -102,6 +97,49 @@ public class NativeSpeechToTextEngine implements StreamingSpeechToTextEngine {
         }
         return new TranscriptionResult(text == null ? "" : text.trim(), outLang, 0.0, 0.0);
     }
+
+    List<String> buildWhisperCppCommand(Path wavPath, String languageHint) {
+        List<String> cmd = new ArrayList<>();
+        cmd.add(runtime.binary().orElseThrow());
+        cmd.add("-m"); cmd.add(runtime.model().orElseThrow().toString());
+        cmd.add("-f"); cmd.add(wavPath.toAbsolutePath().toString());
+        cmd.add("-nt");
+        String reqLang = normalizeLang(languageHint);
+        if (reqLang != null) { cmd.add("-l"); cmd.add(reqLang); } else { cmd.add("-l"); cmd.add("auto"); }
+        Integer bs = settingsInt("whisper_beam_size", 5);
+        if (bs != null && bs > 1) { cmd.add("-bs"); cmd.add(String.valueOf(bs)); }
+        Double nth = settingsDouble("whisper_no_speech_threshold", 0.6);
+        if (nth != null) { cmd.add("-nth"); cmd.add(fmt(nth)); }
+        String prompt = settingsStr("whisper_initial_prompt");
+        if (prompt != null && !prompt.isBlank()) {
+            cmd.add("--prompt"); cmd.add(prompt);
+            if (Boolean.TRUE.equals(settingsBool("whisper_carry_initial_prompt"))) cmd.add("--carry-initial-prompt");
+        }
+        if (Boolean.TRUE.equals(settingsBool("whisper_suppress_non_speech_tokens"))) cmd.add("-sns");
+        return cmd;
+    }
+
+    private String settingsStr(String field) {
+        if (settings == null) return null;
+        try { java.lang.reflect.Field f = settings.getClass().getField(field); Object v = f.get(settings); return v == null ? null : String.valueOf(v); }
+        catch (Exception ignored) { return null; }
+    }
+    private Integer settingsInt(String field, int def) {
+        if (settings == null) return def;
+        try { java.lang.reflect.Field f = settings.getClass().getField(field); Object v = f.get(settings); return v instanceof Number n ? n.intValue() : def; }
+        catch (Exception ignored) { return def; }
+    }
+    private Double settingsDouble(String field, double def) {
+        if (settings == null) return def;
+        try { java.lang.reflect.Field f = settings.getClass().getField(field); Object v = f.get(settings); return v instanceof Number n ? n.doubleValue() : def; }
+        catch (Exception ignored) { return def; }
+    }
+    private Boolean settingsBool(String field) {
+        if (settings == null) return null;
+        try { java.lang.reflect.Field f = settings.getClass().getField(field); Object v = f.get(settings); return v instanceof Boolean b ? b : null; }
+        catch (Exception ignored) { return null; }
+    }
+    private static String fmt(double d) { return String.format(java.util.Locale.ROOT, "%.3f", d); }
 
     private static boolean isFailureOutput(String combined, String extracted) {
         String c = combined == null ? "" : combined.toLowerCase(Locale.ROOT);

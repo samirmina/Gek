@@ -47,6 +47,22 @@ public class SettingsStore {
         if (s.sidecar_python == null) s.sidecar_python = "";
         if (s.source_language == null || s.source_language.isBlank()) s.source_language = "auto";
         if (s.target_language == null || s.target_language.isBlank()) s.target_language = "en";
+        if (s.whisper_beam_size == null || s.whisper_beam_size < 1) s.whisper_beam_size = 5;
+        if (s.whisper_beam_size > 10) s.whisper_beam_size = 10;
+        if (s.whisper_no_speech_threshold == null) s.whisper_no_speech_threshold = 0.6;
+        if (s.whisper_log_prob_threshold == null) s.whisper_log_prob_threshold = -1.0;
+        if (s.whisper_compression_ratio_threshold == null) s.whisper_compression_ratio_threshold = 2.4;
+        if (s.whisper_temperature == null) s.whisper_temperature = 0.0;
+        if (s.whisper_temperature_inc == null) s.whisper_temperature_inc = 0.2;
+        s.whisper_temperature = Math.max(0.0, Math.min(1.0, s.whisper_temperature));
+        s.whisper_temperature_inc = Math.max(0.0, Math.min(1.0, s.whisper_temperature_inc));
+        s.whisper_no_speech_threshold = Math.max(0.0, Math.min(1.0, s.whisper_no_speech_threshold));
+        if (s.whisper_initial_prompt != null) {
+            String p = s.whisper_initial_prompt.trim();
+            s.whisper_initial_prompt = p.isEmpty() ? null : p;
+        }
+        if (s.whisper_carry_initial_prompt == null) s.whisper_carry_initial_prompt = Boolean.FALSE;
+        if (s.whisper_suppress_non_speech_tokens == null) s.whisper_suppress_non_speech_tokens = Boolean.FALSE;
         return s;
     }
 

@@ -38,6 +38,12 @@ class SettingsStoreTest {
         s.preset = "Fast";
         s.target_language = "ar";
         s.whisper_model = "medium";
+        s.whisper_beam_size = 3;
+        s.whisper_initial_prompt = "GEK terms";
+        s.whisper_carry_initial_prompt = true;
+        s.whisper_suppress_non_speech_tokens = true;
+        s.whisper_temperature = 0.1;
+        s.whisper_temperature_inc = 0.3;
         s.putExtra("custom_flag", true);
         store.save(s);
         assertTrue(Files.exists(p));
@@ -46,8 +52,27 @@ class SettingsStoreTest {
         assertEquals("Fast", loaded.preset);
         assertEquals("ar", loaded.target_language);
         assertEquals("medium", loaded.whisper_model);
+        assertEquals(3, loaded.whisper_beam_size);
+        assertEquals("GEK terms", loaded.whisper_initial_prompt);
+        assertTrue(loaded.whisper_carry_initial_prompt);
+        assertTrue(loaded.whisper_suppress_non_speech_tokens);
+        assertEquals(0.1, loaded.whisper_temperature, 0.0001);
+        assertEquals(0.3, loaded.whisper_temperature_inc, 0.0001);
         assertEquals(true, loaded.extra.get("custom_flag"));
         assertEquals("native", loaded.inference_mode);
+    }
+
+    @Test void normalizesSttAccuracyBounds() throws Exception {
+        Path p = tmp.resolve("stt.json");
+        Files.writeString(p, "{\"whisper_beam_size\":0,\"whisper_temperature\":9,\"whisper_temperature_inc\":-1,\"whisper_no_speech_threshold\":2,\"whisper_initial_prompt\":\"  \"}");
+        AppSettings r = new SettingsStore(p).load();
+        assertEquals(5, r.whisper_beam_size);
+        assertEquals(1.0, r.whisper_temperature, 0.0001);
+        assertEquals(0.0, r.whisper_temperature_inc, 0.0001);
+        assertEquals(1.0, r.whisper_no_speech_threshold, 0.0001);
+        assertNull(r.whisper_initial_prompt);
+        assertFalse(r.whisper_carry_initial_prompt);
+        assertFalse(r.whisper_suppress_non_speech_tokens);
     }
 
     @Test void loadNormalizesBlankAndAutoInferenceMode() throws Exception {

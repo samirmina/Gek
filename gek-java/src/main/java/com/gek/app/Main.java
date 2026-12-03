@@ -88,8 +88,19 @@ public final class Main {
             try {
                 if (PlatformSupport.isWindows()) {
                     WindowsGlobalHotkey.HotkeySpec hs = WindowsGlobalHotkey.parse(settings.dictation_hotkey);
+                    if (!hs.valid()) {
+                        log.warn("Invalid dictation hotkey '{}', unknown tokens={}; falling back to CTRL+SHIFT+SPACE", settings.dictation_hotkey, hs.unknownTokens());
+                        settings.dictation_hotkey = "CTRL+SHIFT+SPACE";
+                        hs = WindowsGlobalHotkey.parse(settings.dictation_hotkey);
+                    }
+                    if (settings.dictation_hotkey == null || !settings.dictation_hotkey.equalsIgnoreCase(hs.canonical())) {
+                        log.info("Normalizing dictation hotkey '{}' -> '{}'", settings.dictation_hotkey, hs.canonical());
+                        settings.dictation_hotkey = hs.canonical();
+                        try { store.save(settings); } catch (Exception e) { log.debug("Failed saving normalized hotkey: {}", e.getMessage()); }
+                    }
                     hotkey = new WindowsGlobalHotkey(0x4711, hs.modifiers(), hs.vk(), () -> { if (ref[0] != null) ref[0].toggleDictationFromHotkey(); });
                     hotkey.start();
+                    log.info("Global hotkey configured: {}", hs.canonical());
                 } else if (PlatformSupport.isLinux()) {
                     com.gek.inject.LinuxGlobalHotkey lhk = new com.gek.inject.LinuxGlobalHotkey(() -> { if (ref[0] != null) ref[0].toggleDictationFromHotkey(); });
                     lhk.start();

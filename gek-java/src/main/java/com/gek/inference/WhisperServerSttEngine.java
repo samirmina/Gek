@@ -32,6 +32,7 @@ public class WhisperServerSttEngine implements StreamingSpeechToTextEngine {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final AppPaths paths;
+    private final AppSettings settings;
     private final String serverBinary;
     private final Path modelPath;
     private final String reason;
@@ -47,6 +48,7 @@ public class WhisperServerSttEngine implements StreamingSpeechToTextEngine {
 
     public WhisperServerSttEngine(AppPaths paths, AppSettings settings, NativeRuntimeProbe.SttRuntime runtime) {
         this.paths = paths;
+        this.settings = settings;
         String bin = NativeRuntimeProbe.findWhisperServerBinary(paths).orElse(null);
         Path model = runtime != null && runtime.model().isPresent() ? runtime.model().get() : null;
         this.serverBinary = bin;
@@ -175,17 +177,22 @@ public class WhisperServerSttEngine implements StreamingSpeechToTextEngine {
         String fileName = wavPath.getFileName() == null ? "audio.wav" : wavPath.getFileName().toString();
         byte[] fileBytes = Files.readAllBytes(wavPath);
         StringBuilder sb = new StringBuilder();
-        // response_format json
-        sb.append("--").append(boundary).append("\r\n");
-        sb.append("Content-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n");
-        // temperature 0 for deterministic-ish
-        sb.append("--").append(boundary).append("\r\n");
-        sb.append("Content-Disposition: form-data; name=\"temperature\"\r\n\r\n0\r\n");
-        String lang = normalizeLang(languageHint);
-        if (lang != null) {
-            sb.append("--").append(boundary).append("\r\n");
-            sb.append("Content-Disposition: form-data; name=\"language\"\r\n\r\n").append(lang).append("\r\n");
+        appendField(sb, boundary, "response_format", "json");
+        appendField(sb, boundary, "temperature", str(settingsDouble("whisper_temperature", 0.0)));
+        appendField(sb, boundary, "temperature_inc", str(settingsDouble("whisper_temperature_inc", 0.2)));
+        appendField(sb, boundary, "no_speech_thold", str(settingsDouble("whisper_no_speech_threshold", 0.6)));
+        Integer bs = settingsInt("whisper_beam_size", 5);
+        if (bs != null && bs > 1) appendField(sb, boundary, "beam_size", String.valueOf(bs));
+        String prompt = settingsStr("whisper_initial_prompt");
+        if (prompt != null && !prompt.isBlank()) {
+            appendField(sb, boundary, "prompt", prompt);
+            appendField(sb, boundary, "carry_initial_prompt", Boolean.TRUE.equals(settingsBool("whisper_carry_initial_prompt")) ? "true" : "false");
         }
+        if (Boolean.TRUE.equals(settingsBool("whisper_suppress_non_speech_tokens"))) {
+            appendField(sb, boundary, "suppress_non_speech", "true");
+        }
+        String lang = normalizeLang(languageHint);
+        if (lang != null) appendField(sb, boundary, "language", lang);
         sb.append("--").append(boundary).append("\r\n");
         sb.append("Content-Disposition: form-data; name=\"file\"; filename=\"").append(fileName).append("\"\r\n");
         sb.append("Content-Type: audio/wav\r\n\r\n");
@@ -198,6 +205,31 @@ public class WhisperServerSttEngine implements StreamingSpeechToTextEngine {
         System.arraycopy(tail, 0, out, head.length + fileBytes.length, tail.length);
         return out;
     }
+
+    private static void appendField(StringBuilder sb, String boundary, String name, String value) {
+        if (value == null) return;
+        sb.append("--").append(boundary).append("\r\n");
+        sb.append("Content-Disposition: form-data; name=\"").append(name).append("\"\r\n\r\n");
+        sb.append(value).append("\r\n");
+    }
+
+    private String settingsStr(String field) {
+        try { java.lang.reflect.Field f = settings.getClass().getField(field); Object v = f.get(settings); return v == null ? null : String.valueOf(v); }
+        catch (Exception ignored) { return null; }
+    }
+    private Integer settingsInt(String field, int def) {
+        try { java.lang.reflect.Field f = settings.getClass().getField(field); Object v = f.get(settings); return v instanceof Number n ? n.intValue() : def; }
+        catch (Exception ignored) { return def; }
+    }
+    private Double settingsDouble(String field, double def) {
+        try { java.lang.reflect.Field f = settings.getClass().getField(field); Object v = f.get(settings); return v instanceof Number n ? n.doubleValue() : def; }
+        catch (Exception ignored) { return def; }
+    }
+    private Boolean settingsBool(String field) {
+        try { java.lang.reflect.Field f = settings.getClass().getField(field); Object v = f.get(settings); return v instanceof Boolean b ? b : null; }
+        catch (Exception ignored) { return null; }
+    }
+    private static String str(double d) { return String.format(java.util.Locale.ROOT, "%.3f", d); }
 
     private TranscriptionResult parseResult(String json, String languageHint) {
         String text = "";

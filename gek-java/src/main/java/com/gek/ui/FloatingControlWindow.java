@@ -22,6 +22,8 @@ public class FloatingControlWindow extends JWindow {
     @FunctionalInterface public interface ModeAction { void onSelect(Mode mode); }
 
     private final JLabel status = new JLabel("Ready");
+    private final JLabel micIndicator = new JLabel("Mic Off");
+    private final JPanel micDot = new JPanel();
     private final JToggleButton voiceBtn = new JToggleButton("Voice");
     private final JToggleButton liveBtn = new JToggleButton("Live");
     private final JToggleButton playBtn = new JToggleButton("Playback");
@@ -50,9 +52,31 @@ public class FloatingControlWindow extends JWindow {
         root.setOpaque(false);
         root.setBorder(BorderFactory.createEmptyBorder(6, 10, 6, 8));
 
+        micDot.setOpaque(true);
+        micDot.setBackground(new Color(140, 140, 140));
+        micDot.setPreferredSize(new Dimension(8, 8));
+        micDot.setMaximumSize(new Dimension(8, 8));
+        micDot.setBorder(BorderFactory.createEmptyBorder());
+        micIndicator.setForeground(new Color(190, 195, 200));
+        micIndicator.setFont(micIndicator.getFont().deriveFont(Font.BOLD, 10f));
+        micIndicator.setToolTipText("Shows whether GEK is using the microphone");
+
+        JPanel micPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        micPanel.setOpaque(false);
+        micPanel.add(micDot);
+        micPanel.add(micIndicator);
+
         status.setForeground(new Color(240, 242, 245));
         status.setFont(status.getFont().deriveFont(Font.BOLD, 11f));
         status.setPreferredSize(new Dimension(132, 20));
+
+        JPanel left = new JPanel();
+        left.setOpaque(false);
+        left.setLayout(new BoxLayout(left, BoxLayout.Y_AXIS));
+        micPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        status.setAlignmentX(Component.LEFT_ALIGNMENT);
+        left.add(micPanel);
+        left.add(status);
 
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
         buttons.setOpaque(false);
@@ -84,7 +108,7 @@ public class FloatingControlWindow extends JWindow {
         right.setOpaque(false);
         right.add(close);
 
-        root.add(status, BorderLayout.WEST);
+        root.add(left, BorderLayout.WEST);
         root.add(buttons, BorderLayout.CENTER);
         root.add(right, BorderLayout.EAST);
 
@@ -155,11 +179,30 @@ public class FloatingControlWindow extends JWindow {
             if (mode == Mode.VOICE_TYPING) voiceBtn.setSelected(true);
             else if (mode == Mode.LIVE_MIC) liveBtn.setSelected(true);
             else if (mode == Mode.PLAYBACK_TRANSCRIBE) playBtn.setSelected(true);
-            if (mode == null) setStatusText("Ready");
+            if (mode == null) { setStatusText("Ready"); setMicActive(false, null); }
         });
     }
 
     public void clearActive() { setActiveMode(null); }
+
+    /** Customer-facing mic/capture indicator; never relies on console logs. */
+    public void setMicActive(boolean active, String sourceLabel) {
+        SwingUtilities.invokeLater(() -> {
+            String label = (sourceLabel == null || sourceLabel.isBlank()) ? "Mic" : sourceLabel.trim();
+            if (active) {
+                micDot.setBackground(new Color(220, 70, 70));
+                micIndicator.setForeground(new Color(255, 170, 170));
+                micIndicator.setText(label + " On");
+                micIndicator.setToolTipText(label + " is active");
+            } else {
+                micDot.setBackground(new Color(140, 140, 140));
+                micIndicator.setForeground(new Color(190, 195, 200));
+                micIndicator.setText(label + " Off");
+                micIndicator.setToolTipText(label + " is off");
+            }
+            pack();
+        });
+    }
 
     public void setStatusText(String text) {
         SwingUtilities.invokeLater(() -> {

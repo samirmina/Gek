@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.sound.sampled.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
@@ -17,6 +18,8 @@ public class MicCapture implements AutoCloseable {
     private final float chunkSeconds;
     private final String deviceNameHint;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private static final AtomicLong SESSION_SEQ = new AtomicLong(0);
+    private volatile long sessionId;
     private Thread thread;
     private TargetDataLine line;
     private Consumer<AudioChunk> consumer;
@@ -32,6 +35,7 @@ public class MicCapture implements AutoCloseable {
 
     public void start() throws LineUnavailableException {
         if (running.get()) return;
+        sessionId = SESSION_SEQ.incrementAndGet();
         AudioFormat fmt = new AudioFormat(sampleRate, 16, 1, true, false);
         DataLine.Info info = new DataLine.Info(TargetDataLine.class, fmt);
         Mixer.Info mixerInfo = findMixer(deviceNameHint);
@@ -47,7 +51,7 @@ public class MicCapture implements AutoCloseable {
         thread = new Thread(this::loop, "gek-mic-capture");
         thread.setDaemon(true);
         thread.start();
-        log.info("Mic capture started ({} Hz, {}s, deviceHint={})", sampleRate, chunkSeconds, deviceNameHint);
+        log.info("MIC started [sessionId={}] ({} Hz, {}s, deviceHint={})", sessionId, sampleRate, chunkSeconds, deviceNameHint);
     }
 
     private Mixer.Info findMixer(String hint) {
@@ -89,14 +93,18 @@ public class MicCapture implements AutoCloseable {
     }
 
     public void stop() {
-        running.set(false);
+        if (!running.getAndSet(false)) {
+            log.debug("MIC stop ignored: not running [sessionId={}]", sessionId);
+            return;
+        }
+        long sid = sessionId;
         if (line != null) {
             try { line.stop(); line.close(); } catch (Exception ignored) {}
         }
         if (thread != null) {
             try { thread.join(1000); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
         }
-        log.info("Mic capture stopped");
+        log.info("MIC closed/stopped [sessionId={}]", sid);
     }
 
     @Override public void close() { stop(); }

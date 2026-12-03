@@ -182,7 +182,7 @@ public class ChatVoiceTypingController implements AutoCloseable {
     private void handleStreamingPartial(String rawText, String langHint) {
         if (finalHandled.get()) { log.debug("handleStreamingPartial ignored: finalHandled"); return; }
         // Light artifact cleanup for display safety; authoritative sanitize-once happens at finalize.
-        String text = TranscriptSanitizer.sanitize(rawText);
+        String text = TranscriptSanitizer.sanitizeForOralChat(rawText);
         log.debug("handleStreamingPartial: raw='{}' sanitized='{}'", rawText, text);
         if (text.isEmpty()) { log.debug("Sanitized text empty, ignoring"); return; }
         long seq = partialSeq.incrementAndGet();
@@ -327,7 +327,7 @@ public class ChatVoiceTypingController implements AutoCloseable {
             log.info("finalizeText: raw='{}' langHint={}", rawText, langHint);
             partialSeq.incrementAndGet(); // invalidate in-flight streaming appends
             // Authoritative sanitization happens once here (end of chat typing session / stop).
-            String text = TranscriptSanitizer.sanitize(rawText);
+            String text = TranscriptSanitizer.sanitizeForOralChat(rawText);
             log.debug("After sanitization: '{}'", text);
             if (text.isEmpty()) {
                 status("stopped (no speech)");
@@ -422,7 +422,7 @@ public class ChatVoiceTypingController implements AutoCloseable {
     /** Test hook: simulate a streaming partial (chunked append-only). */
     void partialForTest(String rawText, String langHint) {
         String effective = normalizeLang(langHint);
-        String text = TranscriptSanitizer.sanitize(rawText);
+        String text = TranscriptSanitizer.sanitizeForOralChat(rawText);
         if (text.isEmpty()) return;
         long seq = partialSeq.incrementAndGet();
         applyStreamingPartial(text, seq);
